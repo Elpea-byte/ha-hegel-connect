@@ -443,3 +443,73 @@ def test_the_search_node_is_not_shown_in_the_browser() -> None:
     search = {"title": "Search", "type": "container", "path": f"airable:{HOST}/airable/radios/search"}
     assert _child(search, "airable:", 0, {}) is None
     assert _child(_station("Qmusic", 1), "airable:", 0, {}) is not None
+
+
+# ------------------------------------------------------------------ stations with the same name (0.8)
+
+
+def _details(slogan: str, *rates: int) -> dict[str, Any]:
+    """getData of a station as an H150 answers it (slogan and resources, other keys left out)."""
+    return {
+        "type": "container",
+        "mediaData": {
+            "metaData": {"radioStation": True, "slogan": slogan},
+            "resources": [{"mimeType": "audio/mpeg", "bitRate": rate} for rate in rates],
+        },
+    }
+
+
+def _raw(number: int, details: dict[str, Any]) -> None:
+    FakeHegel.raw[f"airable:{HOST}/id/airable/radio/{number}"] = details
+
+
+@needs_search
+async def test_stations_with_the_same_name_get_their_slogan(hass: HomeAssistant, fake_hegel, config_entry) -> None:
+    """Seen on an H150: three "Classic FM" with different slogans (one empty)."""
+    FakeHegel.search_results = {
+        "radio": [_station("Classic FM", 1), _station("Classic FM", 2), _station("Classic FM", 3), _station("Joe", 4)]
+    }
+    _raw(1, _details("The World's Greatest Music", 128000, 48000))
+    _raw(2, _details("", 256000))
+    _raw(3, _details("Toute la musique classique", 128000, 64000))
+    await _setup(hass, config_entry)
+    assert [item["title"] for item in await _search(hass, "classic")] == [
+        "Classic FM (The World's Greatest Music)",
+        "Classic FM",
+        "Classic FM (Toute la musique classique)",
+        "Joe",
+    ]
+
+
+@needs_search
+async def test_the_same_slogan_uses_the_bitrate(hass: HomeAssistant, fake_hegel, config_entry) -> None:
+    FakeHegel.search_results = {"radio": [_station("Radio X", 1), _station("Radio X", 2)]}
+    _raw(1, _details("Rock", 128000, 48000))
+    _raw(2, _details("Rock", 320000))
+    await _setup(hass, config_entry)
+    assert [item["title"] for item in await _search(hass, "x")] == ["Radio X (128 kbps)", "Radio X (320 kbps)"]
+
+
+@needs_search
+async def test_stations_that_report_the_same_stay_as_they_are(hass: HomeAssistant, fake_hegel, config_entry) -> None:
+    """Seen on an H150: Qmusic in the Netherlands and in Belgium have the same slogan and bitrates."""
+    FakeHegel.search_results = {"radio": [_station("Qmusic", 1), _station("Qmusic", 2)]}
+    _raw(1, _details("Q sounds better with you", 128000, 96000))
+    _raw(2, _details("Q sounds better with you", 128000, 96000))
+    await _setup(hass, config_entry)
+    assert [item["title"] for item in await _search(hass, "be")] == ["Qmusic", "Qmusic"]
+
+
+@needs_search
+async def test_unique_names_are_not_read_or_changed(hass: HomeAssistant, fake_hegel, config_entry, monkeypatch) -> None:
+    FakeHegel.search_results = {"radio": [_station("Sublime", 1), _station("Joe", 2)]}
+    reads: list[str] = []
+
+    async def get_raw(self, path: str, roles: str = "@all") -> dict:
+        reads.append(path)
+        return {}
+
+    await _setup(hass, config_entry)
+    monkeypatch.setattr(FakeHegel, "get_raw", get_raw)
+    assert [item["title"] for item in await _search(hass, "xyz")] == ["Sublime", "Joe"]
+    assert reads == []

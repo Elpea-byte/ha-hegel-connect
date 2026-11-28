@@ -255,7 +255,7 @@ async def test_play_after_pause_resumes_spotify_even_without_service(
 async def test_starts_while_off_at_the_mains(hass: HomeAssistant, fake_hegel, config_entry) -> None:
     """Power strip off when Home Assistant starts: set up from saved data, unavailable until it answers."""
     await _setup(hass, config_entry)
-    assert config_entry.data["cache"]["sources"]
+    assert "cache" not in config_entry.data  # the saved copy lives in its own Store (see test_store_cache)
     await hass.config_entries.async_unload(config_entry.entry_id)
     await hass.async_block_till_done()
 

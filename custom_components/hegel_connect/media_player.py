@@ -83,6 +83,8 @@ _ROOT_TITLES = {
 # Search filters: these mean podcasts, these internet radio (no filter searches radio too).
 _PODCAST_CLASSES = {MediaClass.PODCAST, MediaClass.EPISODE}
 _RADIO_CLASSES = {MediaClass.CHANNEL, MediaClass.MUSIC}
+# At most this many groups of stations with the same name are read to tell them apart (one read per station).
+_DUPLICATE_GROUPS = 4
 # Airable marks podcasts, their episode lists and episodes with this service id.
 _PODCAST_SERVICE = "airablePodcasts"
 # Airable paths of a podcast (".../feed/<id>"), its episode list and its episodes (".../feed.episode/<id>").
@@ -513,12 +515,61 @@ class HegelMediaPlayer(HegelEntity, MediaPlayerEntity):
             rows = await self.coordinator.client.search_airable("radio", text)
         except HegelError as err:
             raise _SearchPartial(results, err) from err
+        rows = [row for row in rows if isinstance(row, dict) and row.get("id") not in known]
+        rows = await self._tell_apart(rows)
         for index, row in enumerate(rows):
-            if row.get("id") in known:
-                continue
             if (item := _child(row, PATH_AIRABLE_ROOT, index, {})) is not None:
                 results.append(item)
         return results
+
+    async def _tell_apart(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Stations with the same name in one search get what tells them apart, in brackets.
+
+        A search row has nothing but the name (seen on an H150: two "Classic FM" and two "Qmusic"), so the
+        station itself is read: its slogan, or else its best bitrate, whichever differs between the stations
+        with that name. Where neither differs (Qmusic in the Netherlands and in Belgium on an H150), the names
+        stay as they are. Names that occur once are not touched.
+        """
+        groups: dict[str, list[int]] = {}
+        for index, row in enumerate(rows):
+            if isinstance(row.get("title"), str) and row.get("path"):
+                groups.setdefault(row["title"].strip().casefold(), []).append(index)
+        duplicates = [indexes for indexes in groups.values() if len(indexes) > 1]
+        if not duplicates:
+            return rows
+        rows = list(rows)
+        for indexes in duplicates[:_DUPLICATE_GROUPS]:
+            details = [await self._station_details(rows[i]["path"]) for i in indexes]
+            for field, unit in (("slogan", ""), ("bitrate", " kbps")):
+                values = [detail.get(field) for detail in details]
+                if len(set(values)) < 2:
+                    continue  # the same for all: tells nothing apart
+                for i, value in zip(indexes, values, strict=True):
+                    if value:
+                        rows[i] = {**rows[i], "title": f"{rows[i]['title']} ({value}{unit})"}
+                break
+        return rows
+
+    async def _station_details(self, path: str) -> dict[str, Any]:
+        """Slogan and best bitrate (kbit/s) of a station, as the amplifier reports them; empty when unknown."""
+        try:
+            raw = await self.coordinator.client.get_raw(path)
+        except HegelError:
+            return {}
+        media_data = raw.get("mediaData") if isinstance(raw, dict) else None
+        if not isinstance(media_data, dict):
+            return {}
+        meta = media_data.get("metaData") if isinstance(media_data.get("metaData"), dict) else {}
+        slogan = meta.get("slogan") if isinstance(meta, dict) else None
+        rates = [
+            r["bitRate"]
+            for r in media_data.get("resources") or []
+            if isinstance(r, dict) and isinstance(r.get("bitRate"), int) and r["bitRate"] > 0
+        ]
+        return {
+            "slogan": slogan.strip() if isinstance(slogan, str) and slogan.strip() else None,
+            "bitrate": max(rates) // 1000 if rates else None,
+        }
 
     async def async_play_media(self, media_type: MediaType | str, media_id: str, **kwargs: Any) -> None:
         if media_id in (ROOT_ID, FAVORITES_ID, PATH_MEDIA_SERVERS, PATH_USB):

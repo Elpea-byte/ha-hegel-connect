@@ -12,7 +12,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 
 from .api import HegelClient
-from .const import CONF_SOURCE_NAMES, DOMAIN, PLATFORMS, VOLUMES_STORAGE_VERSION
+from .const import CACHE_STORAGE_VERSION, CONF_SOURCE_NAMES, DOMAIN, PLATFORMS, VOLUMES_STORAGE_VERSION
 from .coordinator import HegelCoordinator
 
 type HegelConfigEntry = ConfigEntry[HegelCoordinator]
@@ -36,8 +36,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: HegelConfigEntry) -> bo
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: HegelConfigEntry) -> None:
-    """The amplifier is removed: take the saved volumes (see coordinator) with it."""
+    """The amplifier is removed: take the saved volumes and the saved copy of its inputs (see coordinator) along."""
     await Store(hass, VOLUMES_STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.volumes").async_remove()
+    await Store(hass, CACHE_STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.cache").async_remove()
 
 
 async def _async_entry_updated(hass: HomeAssistant, entry: HegelConfigEntry) -> None:

@@ -12,7 +12,7 @@ from homeassistant.helpers.event import async_call_later, async_track_time_inter
 
 from . import HegelConfigEntry
 from .api import NETWORK_SOURCE_NAME, HegelError
-from .const import AUTO_STANDBY_INTERVAL
+from .const import AUTO_STANDBY_INTERVAL, FAVORITES_RETRIES, FAVORITES_RETRY_DELAY
 from .coordinator import HegelCoordinator
 from .entity import HegelEntity
 from .media_player import _command_failed
@@ -160,10 +160,14 @@ class HegelAutoStandby(HegelEntity, SelectEntity):
         self._seconds: int | None = None
         self._choices: list[int] = []
         self._was_connected = False
+        # A read that failed right after the amplifier started is tried again (like the radio favorites).
+        self._retries = 0
+        self._retry: CALLBACK_TYPE | None = None
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self.async_on_remove(async_track_time_interval(self.hass, self._async_tick, AUTO_STANDBY_INTERVAL))
+        self.async_on_remove(self._cancel_retry)
         if self.coordinator.connected:
             self._was_connected = True
             await self._async_read()
@@ -173,21 +177,51 @@ class HegelAutoStandby(HegelEntity, SelectEntity):
             await self._async_read()
 
     async def _async_read(self) -> None:
-        """Read the choices and the value; an amplifier without this setting leaves the entity unavailable."""
+        """Read the choices and the value; an amplifier without this setting leaves the entity unavailable.
+
+        A failed read keeps what was known and is tried again after FAVORITES_RETRY_DELAY seconds, up to
+        FAVORITES_RETRIES times: right after power-on the amplifier can answer before this part is ready.
+        """
         client = self.coordinator.client
         try:
-            self._choices = await client.idle_time_options()
-            self._seconds = await client.idle_time()
+            choices = await client.idle_time_options()
+            seconds = await client.idle_time()
         except HegelError as err:
             _LOGGER.debug("Auto-standby setting not available: %s", err)
-            self._seconds = None
+            self._schedule_retry()
+        else:
+            self._choices, self._seconds = choices, seconds
+            self._retries = 0
+            self._cancel_retry()
         self.async_write_ha_state()
+
+    def _schedule_retry(self) -> None:
+        if self._retry is not None:
+            return
+        if self._retries >= FAVORITES_RETRIES:
+            self._retries = 0  # given up until the next connect or periodic read
+            return
+        self._retries += 1
+
+        async def _again(_now: object) -> None:
+            self._retry = None
+            if self.coordinator.connected:
+                await self._async_read()
+
+        self._retry = async_call_later(self.hass, FAVORITES_RETRY_DELAY, _again)
+
+    def _cancel_retry(self) -> None:
+        if self._retry is not None:
+            self._retry()
+            self._retry = None
 
     @callback
     def _handle_coordinator_update(self) -> None:
         connected = self.coordinator.connected
         if not connected:
             self._seconds = None  # do not show the old value for a moment when the connection returns
+            self._cancel_retry()
+            self._retries = 0
         if connected and not self._was_connected:
             # Back from a lost connection: read it again.
             self.coordinator.config_entry.async_create_task(self.hass, self._async_read())

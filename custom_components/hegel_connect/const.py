@@ -40,7 +40,10 @@ CONF_HIDDEN_SOURCES = "hidden_sources"
 CONF_SOURCE_NAMES = "source_names"
 # Saved in the config entry: inputs, volume range and firmware, so the
 # integration can start while the amplifier is off at the mains.
+# The saved copy of the inputs, volume range and firmware moved from the config entry (CACHE_KEY, read once
+# to migrate) to its own Store.
 CACHE_KEY = "cache"
+CACHE_STORAGE_VERSION = 1
 DEFAULT_MAX_VOLUME = 100
 # Saved volumes per input ("remember volume"), kept in the Home Assistant storage.
 VOLUMES_STORAGE_VERSION = 1

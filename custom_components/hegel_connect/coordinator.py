@@ -13,7 +13,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers import device_registry as dr, issue_registry as ir
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -34,6 +34,7 @@ from .const import (
     BACKOFF_MAX,
     BACKOFF_START,
     CACHE_KEY,
+    CACHE_STORAGE_VERSION,
     CONF_HIDDEN_SOURCES,
     CONF_SOURCE_NAMES,
     DEFAULT_MAX_VOLUME,
@@ -104,6 +105,14 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
         self._volume_store: Store[dict[str, Any]] = Store(
             hass, VOLUMES_STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.volumes"
         )
+        # The inputs, volume range and firmware as read last, to start while the amplifier is off at the mains.
+        self._cache_store: Store[dict[str, Any]] = Store(
+            hass, CACHE_STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.cache"
+        )
+        self._cache: dict[str, Any] = {}
+        # Read the inputs, volume range and firmware again when the amplifier answers (after a start from the
+        # saved copy, or after it was gone: a firmware update restarts it).
+        self._static_stale = False
         # Radio started from Home Assistant by path (search, media browser): (path, radio id before it).
         # Once the amplifier reports the new station, its id is bound to that path, so *play* after a
         # stop can start it again like a favorite. At most RADIO_PATHS_KEPT ids are kept.
@@ -127,18 +136,19 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
         Assistant starts: set up from the saved copy, show the amplifier as
         unavailable and let the listener connect as soon as it is back.
         """
+        await self._async_load_cache()
         try:
             self.sources = await self.client.sources()
             self.volume_max = await self.client.volume_max()
             self.firmware = await self.client.firmware()
         except HegelConnectionError as err:
-            if not self._load_cache():
+            if not self._use_cache():
                 raise UpdateFailed(str(err)) from err
             _LOGGER.info("Hegel at %s not reachable; starting from saved data", self.client.host)
         except HegelError as err:
             raise UpdateFailed(str(err)) from err
         else:
-            self._save_cache()
+            await self._async_save_cache()
             await self.async_refresh_favorites()
         # Also when started offline: the favorites are then read on connecting
         # (async_listen) and refreshed by this timer like normal.
@@ -258,25 +268,67 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
             self._favorites_retry()
             self._favorites_retry = None
 
-    def _save_cache(self) -> None:
+    async def _async_load_cache(self) -> None:
+        """Read the saved copy; once, move one that older versions kept in the config entry into the Store."""
+        self._cache = await self._cache_store.async_load() or {}
+        entry = self.config_entry
+        if CACHE_KEY not in entry.data:
+            return
+        old = entry.data[CACHE_KEY]
+        if not self._cache and isinstance(old, dict):
+            self._cache = dict(old)
+            await self._cache_store.async_save(self._cache)
+        data = {key: value for key, value in entry.data.items() if key != CACHE_KEY}
+        self.hass.config_entries.async_update_entry(entry, data=data)
+
+    async def _async_save_cache(self) -> None:
         cache = {
             "sources": [[s.index, s.name] for s in self.sources],
             "volume_max": self.volume_max,
             "firmware": self.firmware,
         }
-        entry = self.config_entry
-        if entry.data.get(CACHE_KEY) != cache:
-            self.hass.config_entries.async_update_entry(entry, data={**entry.data, CACHE_KEY: cache})
+        if cache != self._cache:
+            self._cache = cache
+            await self._cache_store.async_save(cache)
 
-    def _load_cache(self) -> bool:
-        cache = self.config_entry.data.get(CACHE_KEY)
+    def _use_cache(self) -> bool:
+        cache = self._cache
         if not cache or not cache.get("sources"):
             return False
         self.sources = [HegelSource(int(i), str(n)) for i, n in cache["sources"]]
         self.volume_max = int(cache.get("volume_max") or 100)
         self.firmware = cache.get("firmware")
-        self.started_offline = True
+        self.started_offline = self._static_stale = True
         return True
+
+    async def _async_refresh_static(self) -> None:
+        """The amplifier answers again: read the inputs, volume range and firmware it has now.
+
+        New inputs (another firmware) reload the integration once, because entities are made per input;
+        a new firmware version goes to the device. A failed read keeps what is known and tries next time.
+        """
+        try:
+            sources = await self.client.sources()
+            volume_max = await self.client.volume_max()
+            firmware = await self.client.firmware()
+        except HegelError as err:
+            _LOGGER.debug("Inputs and firmware of %s not read again: %s", self.client.host, err)
+            return
+        self._static_stale = False
+        reload = bool(sources) and [(s.index, s.name) for s in sources] != [(s.index, s.name) for s in self.sources]
+        old_firmware = self.firmware
+        self.sources = sources or self.sources
+        self.volume_max = volume_max
+        self.firmware = firmware
+        self.started_offline = False
+        await self._async_save_cache()
+        if firmware != old_firmware:
+            registry = dr.async_get(self.hass)
+            for device in dr.async_entries_for_config_entry(registry, self.config_entry.entry_id):
+                registry.async_update_device(device.id, sw_version=firmware)
+        if reload:
+            _LOGGER.info("Inputs of Hegel at %s changed; reloading", self.client.host)
+            self.hass.config_entries.async_schedule_reload(self.config_entry.entry_id)
 
     async def _async_update_data(self) -> HegelState:
         # Every entity shares this refresh, so homeassistant.update_entity on any of them lands here.
@@ -392,6 +444,8 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
                 if not self.connected:
                     _LOGGER.info("Connected to Hegel at %s", self.client.host)
                     self._clear_unreachable()
+                    if self._static_stale:
+                        await self._async_refresh_static()
                     if not self.favorites:
                         self.config_entry.async_create_task(self.hass, self.async_refresh_favorites())
                 self.connected = True
@@ -436,6 +490,7 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
             # Switched off at the mains, unplugged or network down: the network sensor goes off and
             # the entities that need the amplifier become unavailable (standby is not this).
             self.connected = False
+            self._static_stale = True
             self._watch_unreachable()
             self._cancel_favorites_retry()
             self._favorites_retries = 0

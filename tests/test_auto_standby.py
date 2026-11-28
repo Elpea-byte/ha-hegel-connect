@@ -152,3 +152,58 @@ async def test_the_old_value_is_not_shown_while_it_is_read_again(hass: HomeAssis
     gate.set()
     await hass.async_block_till_done()
     assert hass.states.get(ENTITY).state == "10_min"
+
+
+# ------------------------------------------------------------------ a read that fails right after a start (0.8)
+
+
+async def test_a_failed_read_after_a_start_is_tried_again(hass: HomeAssistant, fake_hegel, config_entry) -> None:
+    """Right after power-on the amplifier can answer before this part is ready."""
+    from custom_components.hegel_connect.const import FAVORITES_RETRY_DELAY
+
+    FakeHegel.idle_supported = False  # not ready yet
+    await _setup(hass, config_entry)
+    assert hass.states.get(ENTITY).state == STATE_UNAVAILABLE
+    FakeHegel.idle_supported = True
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=FAVORITES_RETRY_DELAY + 1))
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY).state == "off"
+
+
+async def test_a_failed_read_keeps_what_was_known(hass: HomeAssistant, fake_hegel, config_entry, monkeypatch) -> None:
+    await _setup(hass, config_entry)
+    assert hass.states.get(ENTITY).state == "off"
+
+    async def broken(self) -> list[int]:
+        raise HegelError("not ready")
+
+    monkeypatch.setattr(FakeHegel, "idle_time_options", broken)
+    entity = hass.data["entity_components"]["select"].get_entity(ENTITY)
+    await entity._async_read()
+    assert hass.states.get(ENTITY).state == "off"
+    assert entity._retry is not None
+
+
+async def test_the_retry_stops_when_the_amplifier_is_gone(hass: HomeAssistant, fake_hegel, config_entry) -> None:
+    FakeHegel.idle_supported = False
+    await _setup(hass, config_entry)
+    entity = hass.data["entity_components"]["select"].get_entity(ENTITY)
+    assert entity._retry is not None
+    await config_entry.runtime_data._async_connection_lost("test")
+    await hass.async_block_till_done()
+    assert entity._retry is None
+    assert entity._retries == 0
+
+
+async def test_the_retries_end(hass: HomeAssistant, fake_hegel, config_entry) -> None:
+    """An amplifier without the setting is not asked again and again."""
+    from custom_components.hegel_connect.const import FAVORITES_RETRIES, FAVORITES_RETRY_DELAY
+
+    FakeHegel.idle_supported = False
+    await _setup(hass, config_entry)
+    for _ in range(FAVORITES_RETRIES):
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=FAVORITES_RETRY_DELAY + 1))
+        await hass.async_block_till_done()
+    entity = hass.data["entity_components"]["select"].get_entity(ENTITY)
+    assert entity._retry is None
+    assert hass.states.get(ENTITY).state == STATE_UNAVAILABLE
