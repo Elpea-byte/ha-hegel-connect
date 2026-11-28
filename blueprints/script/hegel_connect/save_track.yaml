@@ -1,0 +1,55 @@
+blueprint:
+  name: Hegel Connect – save what is playing
+  description: >-
+    A script that adds the track that plays now to a to-do list of your choice
+    (for example a list "Heard on the radio"), as "Artist - Title". The
+    description has what else is known: the station or streaming service, the
+    audio format and, for Spotify, the track's link. It saves nothing while the
+    amplifier is off, on another input, or when internet radio only shows the
+    station's name. Run it from a dashboard button or a voice command.
+  domain: script
+  homeassistant:
+    min_version: 2025.4.0
+  source_url: https://github.com/Elpea-byte/ha-hegel-connect/blob/main/blueprints/script/hegel_connect/save_track.yaml
+  input:
+    amplifier:
+      name: Amplifier
+      selector:
+        entity:
+          filter:
+            integration: hegel_connect
+            domain: media_player
+    todo_list:
+      name: To-do list
+      description: The list to add the track to (for example the built-in Local To-do).
+      selector:
+        entity:
+          filter:
+            domain: todo
+
+mode: queued
+
+variables:
+  amplifier: !input amplifier
+  title: "{{ state_attr(amplifier, 'media_title') or '' }}"
+  artist: "{{ state_attr(amplifier, 'media_artist') or '' }}"
+  channel: "{{ state_attr(amplifier, 'media_channel') or '' }}"
+  service: "{{ state_attr(amplifier, 'service') or '' }}"
+  audio_format: "{{ state_attr(amplifier, 'audio_format') or '' }}"
+  content_id: "{{ state_attr(amplifier, 'media_content_id') or '' }}"
+
+sequence:
+  - condition: template
+    value_template: >-
+      {{ states(amplifier) in ['playing', 'paused']
+         and title | trim != ''
+         and title | trim | lower != channel | trim | lower }}
+  - action: todo.add_item
+    target:
+      entity_id: !input todo_list
+    data:
+      item: "{{ artist ~ ' - ' ~ title if artist else title }}"
+      description: >-
+        {{ [channel or service, audio_format,
+            content_id if content_id.startswith('spotify:') else '']
+           | select | join(' · ') }}

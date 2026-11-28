@@ -84,6 +84,8 @@ The dashboards rely on these. They describe what plays and are `null` unless the
 | `shuffle`, `repeat` | The play mode | Not the network input |
 | `volume_level`, `is_volume_muted` | Volume (0 to 1) and mute | Not read yet |
 
+**Internet radio** (new in 0.8, not released yet): a station sends artist and title as one text. The media player now shows them split, as the now-playing event already did: `media_artist` and `media_title` (`Run - SNOW PATROL` from Qmusic gives artist `SNOW PATROL` and title `Run`), and `media_channel` is the station. A stream code such as `commercial-in` shows the station as the title; a programme name (`Qmusic nieuws`) or a text without a dash stays as it is, without an artist. Before 0.8, `media_title` was the whole text and `media_artist` empty.
+
 ### The radio favorites sensor
 
 `sensor.hegel_h150_radio_favorites` has the number of favorites as its state and one attribute, for custom dashboard cards that show the station logos:
@@ -94,7 +96,7 @@ The dashboards rely on these. They describe what plays and are `null` unless the
 
 ### The now-playing event
 
-Event type `track_changed`, with the attributes `title`, `artist`, `album`, `image_url`, `service`, `spotify_uri`, `spotify_album_uri`, `spotify_artist_uri`, `spotify_playlist_uri` (Spotify only, otherwise null; the playlist only when it plays from one), `station`, `source` (the shown input name), `audio_quality`, `codec`, `sample_rate`, `bit_depth`, `bitrate`, `is_radio`, and `duration` (seconds, null for radio) and `playback_source` (the album or playlist name the service reports; both new in 0.8, not released yet). A value the amplifier does not report is null. When the first report of a new track lacks its audio quality or album, the event waits up to 1.5 seconds for them and fires once (new in 0.8, not released yet). Details and examples: [now playing](now-playing.md).
+Event type `track_changed`, with the attributes `title`, `artist`, `album`, `image_url`, `service`, `spotify_uri`, `spotify_album_uri`, `spotify_artist_uri`, `spotify_playlist_uri` (Spotify only, otherwise null; the playlist only when it plays from one), `station`, `source` (the shown input name), `audio_quality`, `codec`, `sample_rate`, `bit_depth`, `bitrate`, `is_radio`, `duration` (seconds, null for radio), `playback_source` (the album or playlist name the service reports) and `channels` (number of audio channels, when reported; all three new in 0.8, not released yet). A value the amplifier does not report is null. When the first report of a new track lacks its audio quality or album, the event waits up to 1.5 seconds for them and fires once (new in 0.8, not released yet). Details and examples: [now playing](now-playing.md).
 
 ## Actions
 

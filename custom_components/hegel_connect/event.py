@@ -15,6 +15,7 @@ from . import HegelConfigEntry
 from .api import ACTIVE_STATES, NETWORK_SOURCE_NAME
 from .coordinator import HegelCoordinator
 from .entity import HegelEntity
+from .metadata import is_non_track, parse_radio_title
 
 PARALLEL_UPDATES = 0
 
@@ -32,22 +33,13 @@ async def async_setup_entry(
     async_add_entities([HegelNowPlaying(entry.runtime_data)])
 
 
-# Some stations send these as the title around their commercials: markers, not songs.
-AD_MARKERS = frozenset({"commercial-in", "commercial-out", "ad break"})
-# What the amplifier shows while it plays a link from outside (an announcement through the DLNA renderer).
-LINK_TITLES = frozenset({"home assistant", "upnp renderer"})
-MEDIA_SERVERS = "media servers"
-# Stations with a name shorter than this are not checked for jingles ("Radio" would hide "Radio Ga Ga").
-JINGLE_MIN_NAME = 5
-# A capitalised last part that is no artist: "Song - LIVE" stays "Artist - Title".
-VERSION_WORDS = frozenset(
-    {"live", "remix", "intro", "edit", "radio edit", "acoustic", "remastered", "instrumental", "extended", "version"}
-)
-
-
 def _track_key(player: Any) -> tuple[str | None, ...]:
-    """What makes a track: Spotify has no media id, but a track URI (two versions with one title are two)."""
-    return (player.title, player.artist, player.album, player.service, player.spotify_track_uri or player.media_id)
+    """What makes a track: Spotify has no media id, but a track URI (two versions with one title are two).
+
+    Radio titles that differ only in capitals ("Toto - Pamela", "TOTO - PAMELA") are one track.
+    """
+    title = player.title.casefold() if player.is_radio and player.title else player.title
+    return (title, player.artist, player.album, player.service, player.spotify_track_uri or player.media_id)
 
 
 def _same_track(old: tuple[str | None, ...], new: tuple[str | None, ...]) -> bool:
@@ -63,14 +55,8 @@ def _complete(player: Any) -> bool:
 
 
 def _is_no_track(player: Any) -> bool:
-    """The text the amplifier shows is no song: the station itself, a commercial marker, a station jingle or a link."""
-    title = player.title.casefold()
-    station = (player.station or "").casefold()
-    if title == station or title in AD_MARKERS:
-        return True
-    if len(station) >= JINGLE_MIN_NAME and title.startswith(f"{station} "):
-        return True  # "Qmusic nieuws"
-    return (player.service or "").casefold() == MEDIA_SERVERS and title in LINK_TITLES
+    """The text the amplifier shows is no song (see metadata.is_non_track)."""
+    return is_non_track(player.title, station=player.station, slogan=player.slogan, service=player.service)
 
 
 class HegelNowPlaying(HegelEntity, EventEntity):
@@ -182,12 +168,9 @@ class HegelNowPlaying(HegelEntity, EventEntity):
         data = coordinator.data
         player = data.player
         title, artist = player.title, player.artist
-        if player.is_radio and not artist and title and " - " in title:
-            # Radio stations send "Artist - Title" as one text.
-            first, second = (part.strip() for part in title.split(" - ", 1))
-            # Most stations send "Artist - Title"; Qmusic sends "Title - ARTIST" with the artist in capitals.
-            swapped = second.isupper() and not first.isupper() and second.casefold() not in VERSION_WORDS
-            artist, title = (second, first) if swapped else (first, second)
+        if player.is_radio and not artist and title:
+            # Radio stations send "Artist - Title" as one text (see metadata.parse_radio_title).
+            artist, title = parse_radio_title(title, player.station)
         return {
             "title": title,
             "artist": artist,
@@ -207,5 +190,6 @@ class HegelNowPlaying(HegelEntity, EventEntity):
             "bitrate": player.bitrate,
             "is_radio": player.is_radio,
             "duration": player.duration,
+            "channels": player.channels,
             "playback_source": player.playback_source,
         }

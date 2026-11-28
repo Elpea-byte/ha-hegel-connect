@@ -25,7 +25,7 @@ SCRIPT_DIR = ROOT / "blueprints" / "script" / "hegel_connect"
 FILES = sorted(DIR.glob("*.yaml")) + sorted(SCRIPT_DIR.glob("*.yaml"))
 REPO_BLOB = "https://github.com/Elpea-byte/ha-hegel-connect/blob/main/blueprints/"
 # Inputs that pick an entity of another integration (the plug, the TV, Cast, text-to-speech).
-OTHER_ENTITIES = {"plug", "tv", "cast_player", "tts_engine"}
+OTHER_ENTITIES = {"plug", "tv", "cast_player", "tts_engine", "todo_list"}
 
 
 def _domain(path: Path) -> str:
@@ -67,6 +67,7 @@ SAMPLE_INPUTS = {
     "tts_engine": "tts.speech",
     "max_seconds": 60,
     "language": "nl",
+    "todo_list": "todo.heard_on_the_radio",
 }
 
 
@@ -84,6 +85,7 @@ def test_the_blueprints_are_there() -> None:
         "automation/standby_when_idle",
         "automation/switch_on_from_the_mains",
         "script/announcement",
+        "script/save_track",
         "script/sleep_timer",
     ]
 
@@ -432,3 +434,61 @@ async def test_announcement_starts_what_played_again_and_passes_the_language(has
     assert play == []
     await _tick(hass, freezer, 5)  # still on Cast's receiver
     assert len(play) == 1
+
+
+# ------------------------------------------------------------------ save what is playing
+
+TODO = "todo.heard_on_the_radio"
+
+
+async def _save_track(hass: HomeAssistant, state: str, **attributes) -> list:
+    added = async_mock_service(hass, "todo", "add_item")
+    hass.states.async_set(AMP, state, attributes)
+    await hass.async_add_executor_job(_install, hass, "script", "save_track.yaml")
+    inputs = {"amplifier": AMP, "todo_list": TODO}
+    config = {"script": {"save": {"use_blueprint": {"path": "hegel_connect/save_track.yaml", "input": inputs}}}}
+    assert await async_setup_component(hass, "script", config)
+    await hass.async_block_till_done()
+    await hass.services.async_call("script", "save", blocking=True)
+    await hass.async_block_till_done()
+    return added
+
+
+async def test_save_track_saves_a_radio_song_split(hass: HomeAssistant) -> None:
+    added = await _save_track(
+        hass,
+        "playing",
+        media_title="Pamela",
+        media_artist="Toto",
+        media_channel="Radio 10",
+        service="Airable",
+        audio_format="MP3 · 48kHz",
+    )
+    assert [(c.data["item"], c.data["description"]) for c in added] == [("Toto - Pamela", "Radio 10 · MP3 · 48kHz")]
+    assert added[0].data["entity_id"] == [TODO]
+
+
+async def test_save_track_keeps_the_spotify_link(hass: HomeAssistant) -> None:
+    added = await _save_track(
+        hass,
+        "paused",
+        media_title="Marido Dansa",
+        media_artist="Franky Rizardo",
+        service="Spotify",
+        media_content_id="spotify:track:1wceODcNiRPq4kwo9vh3oE",
+    )
+    assert [(c.data["item"], c.data["description"]) for c in added] == [
+        ("Franky Rizardo - Marido Dansa", "Spotify · spotify:track:1wceODcNiRPq4kwo9vh3oE")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("state", "attributes"),
+    [
+        ("off", {"media_title": "Pamela", "media_artist": "Toto"}),
+        ("playing", {"media_title": "Radio 10", "media_channel": "Radio 10"}),  # only the station
+        ("playing", {}),
+    ],
+)
+async def test_save_track_saves_nothing_without_a_track(hass: HomeAssistant, state: str, attributes: dict) -> None:
+    assert await _save_track(hass, state, **attributes) == []

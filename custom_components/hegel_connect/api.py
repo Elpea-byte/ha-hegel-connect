@@ -84,8 +84,13 @@ def play_mode_parts(mode: str | None) -> tuple[bool, str]:
     return False, "off"
 
 
-LOSSY_CODECS = ("mp3", "mpeg", "aac", "ogg", "vorbis", "opus", "wma")
-LOSSLESS_CODECS = ("flac", "alac", "wav", "pcm", "aiff", "lpcm", "mqa")
+# Codec names (shortCodec, codec). For a bare mime type only the first, unambiguous ones count: an
+# "audio/mp4" or "m4a" file can be ALAC, and the format is never guessed from the bitrate.
+LOSSY_MIME_TAGS = ("mp3", "mpeg", "aac", "ogg", "vorbis", "opus", "wma")
+LOSSY_CODECS = (*LOSSY_MIME_TAGS, "mp4a", "m4a", "he-aac", "aac+", "ac3", "eac3", "dts")
+LOSSLESS_CODECS = ("flac", "alac", "wav", "pcm", "aiff", "lpcm", "mqa", "ape", "wv", "wavpack", "tta", "dxd")
+# DSD rates in Hz and their usual names.
+DSD_RATES = {2822400: "DSD64", 5644800: "DSD128", 11289600: "DSD256", 22579200: "DSD512"}
 
 POWER_ONLINE = "online"
 POWER_STANDBY = "networkStandby"
@@ -163,6 +168,10 @@ CAST_TITLE = "Google Cast"
 TRACK_TITLES_KEPT = 100
 
 
+def _is_dsd(codec: str) -> bool:
+    return "dsd" in codec or "dsf" in codec or "dff" in codec
+
+
 def remember_title(titles: dict[str, str], keys: list[str], title: Any) -> None:
     """Keep the real title of a track under its id and path (the oldest go first)."""
     if not isinstance(title, str) or not title or title.startswith(PLACEHOLDER_TITLE):
@@ -219,6 +228,24 @@ class PlayerData:
         return CAST_RECEIVER in str(self._meta.get("serviceName") or "") or (
             _dig(self.raw, "trackRoles", "title") == CAST_TITLE
         )
+
+    @property
+    def service_id(self) -> str | None:
+        """The service's own id ("spotify", "airableRadios"), steadier than its shown name."""
+        value = self._meta.get("serviceID")
+        return value if isinstance(value, str) and value else None
+
+    @property
+    def slogan(self) -> str | None:
+        """A radio station's slogan, as the amplifier reports it."""
+        value = self._meta.get("slogan")
+        return value.strip() if isinstance(value, str) and value.strip() else None
+
+    @property
+    def channels(self) -> int | None:
+        """Number of audio channels (2 for stereo), when the amplifier reports it."""
+        value = self._resource.get("nrAudioChannels")
+        return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
     @property
     def media_path(self) -> str | None:
@@ -389,10 +416,11 @@ class PlayerData:
             return "hi_res"
         if "lossless" in badge:
             return "lossless"
-        codec = str(res.get("shortCodec") or res.get("codec") or res.get("mimeType") or "").lower()
-        if "dsd" in codec or "dsf" in codec or "dff" in codec:
+        name = str(res.get("shortCodec") or res.get("codec") or "").lower()
+        codec = name or str(res.get("mimeType") or "").lower()
+        if _is_dsd(codec):
             return "dsd"
-        if any(tag in codec for tag in LOSSY_CODECS):
+        if any(tag in codec for tag in (LOSSY_CODECS if name else LOSSY_MIME_TAGS)):
             return "lossy"
         if _dig(res, "quality", "qobuzHiRes"):
             return "hi_res"
@@ -415,11 +443,19 @@ class PlayerData:
             codec = "Lossless"
         elif _dig(resource, "quality", "airplayBadging"):
             codec = _dig(resource, "quality", "airplayBadging")
+        rate = resource.get("sampleFrequency")
+        rate = rate if isinstance(rate, (int, float)) and not isinstance(rate, bool) and rate > 0 else None
+        if _is_dsd(str(resource.get("shortCodec") or resource.get("codec") or "").lower()):
+            # "DSD64" says it all; "DSD · 1-bit/2822.4kHz" is how the rate would read otherwise.
+            name = DSD_RATES.get(int(rate)) if rate else None
+            label = str(codec) if codec and str(codec).upper() != "DSD" else None
+            return " · ".join(part for part in (label, name or "DSD") if part)
         if codec:
             parts.append(str(codec))
-        if resource.get("bitsPerSample") and resource.get("sampleFrequency"):
-            khz = float(resource["sampleFrequency"]) / 1000
-            parts.append(f"{resource['bitsPerSample']}-bit/{khz:g}kHz")
+        if rate:
+            khz = float(rate) / 1000
+            bits = resource.get("bitsPerSample")
+            parts.append(f"{bits}-bit/{khz:g}kHz" if bits else f"{khz:g}kHz")
         return " · ".join(parts) or None
 
 

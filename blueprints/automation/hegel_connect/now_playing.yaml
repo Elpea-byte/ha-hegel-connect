@@ -88,6 +88,7 @@ variables:
   spotify_playlist_uri: "{{ trigger.to_state.attributes.spotify_playlist_uri }}"
   duration: "{{ trigger.to_state.attributes.duration }}"
   playback_source: "{{ trigger.to_state.attributes.playback_source }}"
+  channels: "{{ trigger.to_state.attributes.channels }}"
 
 conditions:
   - condition: template

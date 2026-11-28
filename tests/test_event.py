@@ -392,3 +392,42 @@ async def test_a_complete_track_fires_at_once(hass: HomeAssistant, fake_hegel, c
     await hass.async_block_till_done()
     assert [e["title"] for e in fired] == ["One"]
     assert "playback_source" in fired[0]
+
+
+# ------------------------------------------------------------------ radio rules from metadata.py (0.8)
+
+
+def _radio_song(title: str, station: str = "Radio 10") -> dict[str, Any]:
+    return {
+        "state": "playing",
+        "mediaRoles": {"id": "station-10", "title": station},
+        "trackRoles": {
+            "title": title,
+            "mediaData": {
+                "metaData": {"serviceName": "Airable", "radioStation": True, "slogan": "Hits all day"},
+                "activeResource": {"codec": "MP3", "sampleFrequency": 48000, "nrAudioChannels": 2},
+            },
+        },
+    }
+
+
+async def test_radio_titles_that_differ_in_capitals_fire_once(
+    hass: HomeAssistant, fake_hegel, config_entry, fired
+) -> None:
+    await _setup(hass, config_entry)
+    fake = fake_hegel[-1]
+    fake.push("player:player/data", _radio_song("Toto - Pamela"))
+    fake.push("player:player/data", _radio_song("TOTO - PAMELA"))
+    await hass.async_block_till_done()
+    assert [(e["artist"], e["title"]) for e in fired] == [("Toto", "Pamela")]
+    assert fired[0]["channels"] == 2
+
+
+async def test_the_slogan_and_programmes_are_no_tracks(hass: HomeAssistant, fake_hegel, config_entry, fired) -> None:
+    await _setup(hass, config_entry)
+    fake = fake_hegel[-1]
+    for title in ("Hits all day", "Radio 10 - Ochtendshow", "Nieuws", "www.radio10.nl"):
+        fake.push("player:player/data", _radio_song(title))
+    fake.push("player:player/data", _radio_song("Toto \u2013 Pamela - Radio 10"))  # en dash and the station at the end
+    await hass.async_block_till_done()
+    assert [(e["artist"], e["title"]) for e in fired] == [("Toto", "Pamela")]

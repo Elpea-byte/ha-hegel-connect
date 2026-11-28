@@ -40,6 +40,7 @@ from .api import (
 from .const import DOMAIN
 from .coordinator import HegelCoordinator
 from .entity import HegelEntity
+from .metadata import is_technical_marker, parse_radio_title
 
 if TYPE_CHECKING:
     from homeassistant.components.media_player.browse_media import SearchMedia, SearchMediaQuery
@@ -243,13 +244,31 @@ class HegelMediaPlayer(HegelEntity, MediaPlayerEntity):
             and self.coordinator.source_name(data.source_index) == NETWORK_SOURCE_NAME
         )
 
+    def _radio_parts(self) -> tuple[str | None, str | None]:
+        """(artist, title) to show; internet radio's one text split as the now-playing event does.
+
+        A stream code ("commercial-in") shows the station instead; a programme ("Qmusic nieuws") or a text
+        without a separator stays as it is.
+        """
+        player = self.coordinator.data.player
+        title, artist = player.title, player.artist
+        if not player.is_radio or artist or not title:
+            return artist, title
+        if is_technical_marker(title):
+            return None, player.station or title
+        found_artist, found_title = parse_radio_title(title, player.station)
+        station = (player.station or "").strip().casefold()
+        if found_artist is None or found_artist.casefold() == station:
+            return None, title  # no song, or the station with a programme name
+        return found_artist, found_title
+
     @property
     def media_title(self) -> str | None:
-        return self.coordinator.data.player.title if self._playing_network() else None
+        return self._radio_parts()[1] if self._playing_network() else None
 
     @property
     def media_artist(self) -> str | None:
-        return self.coordinator.data.player.artist if self._playing_network() else None
+        return self._radio_parts()[0] if self._playing_network() else None
 
     @property
     def media_album_name(self) -> str | None:
