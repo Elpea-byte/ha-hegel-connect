@@ -33,6 +33,7 @@ from .api import (
     PATH_PLAY_HISTORY,
     PATH_USB,
     PLAY_MODES,
+    HegelConnectionError,
     HegelError,
     play_mode_parts,
 )
@@ -498,25 +499,33 @@ class HegelMediaPlayer(HegelEntity, MediaPlayerEntity):
         favorites = [
             fav for fav in self.coordinator.favorites if needle and fav["title"] and needle in fav["title"].casefold()
         ]
+        known = {fav["id"] for fav in favorites if fav["id"]}
+        rows: list[dict[str, Any]] = []
+        error: HegelError | None = None
+        try:
+            found = await self.coordinator.client.search_airable("radio", text)
+        except HegelError as err:
+            error = err
+        else:
+            rows = [row for row in found if isinstance(row, dict) and row.get("id") not in known]
+        # Told apart together: a favorite can have the same name as a station the search finds.
+        favorite_rows = [{"title": str(fav["title"]), "path": str(fav["path"])} for fav in favorites]
+        labelled = await self._tell_apart(favorite_rows + rows)
+        favorite_rows, rows = labelled[: len(favorite_rows)], labelled[len(favorite_rows) :]
         results: list[BrowseMedia] = [
             BrowseMedia(
                 media_class=MediaClass.CHANNEL,
                 media_content_id=str(fav["path"]),
                 media_content_type=MEDIA_TYPE_HEGEL,
-                title=str(fav["title"]),
+                title=row["title"],
                 can_play=True,
                 can_expand=False,
                 thumbnail=fav["icon"],
             )
-            for fav in favorites
+            for fav, row in zip(favorites, favorite_rows, strict=True)
         ]
-        known = {fav["id"] for fav in favorites if fav["id"]}
-        try:
-            rows = await self.coordinator.client.search_airable("radio", text)
-        except HegelError as err:
-            raise _SearchPartial(results, err) from err
-        rows = [row for row in rows if isinstance(row, dict) and row.get("id") not in known]
-        rows = await self._tell_apart(rows)
+        if error is not None:
+            raise _SearchPartial(results, error) from error
         for index, row in enumerate(rows):
             if (item := _child(row, PATH_AIRABLE_ROOT, index, {})) is not None:
                 results.append(item)
@@ -539,7 +548,11 @@ class HegelMediaPlayer(HegelEntity, MediaPlayerEntity):
             return rows
         rows = list(rows)
         for indexes in duplicates[:_DUPLICATE_GROUPS]:
-            details = [await self._station_details(rows[i]["path"]) for i in indexes]
+            try:
+                # At once, so a slow amplifier costs one wait, not one per station.
+                details = await asyncio.gather(*(self._station_details(rows[i]["path"]) for i in indexes))
+            except HegelConnectionError:
+                return rows  # the amplifier stopped answering: the names as they are, no more waits
             for field, unit in (("slogan", ""), ("bitrate", " kbps")):
                 values = [detail.get(field) for detail in details]
                 if len(set(values)) < 2:
@@ -554,6 +567,8 @@ class HegelMediaPlayer(HegelEntity, MediaPlayerEntity):
         """Slogan and best bitrate (kbit/s) of a station, as the amplifier reports them; empty when unknown."""
         try:
             raw = await self.coordinator.client.get_raw(path)
+        except HegelConnectionError:
+            raise
         except HegelError:
             return {}
         media_data = raw.get("mediaData") if isinstance(raw, dict) else None
@@ -568,7 +583,7 @@ class HegelMediaPlayer(HegelEntity, MediaPlayerEntity):
         ]
         return {
             "slogan": slogan.strip() if isinstance(slogan, str) and slogan.strip() else None,
-            "bitrate": max(rates) // 1000 if rates else None,
+            "bitrate": round(max(rates) / 1000) if rates else None,
         }
 
     async def async_play_media(self, media_type: MediaType | str, media_id: str, **kwargs: Any) -> None:

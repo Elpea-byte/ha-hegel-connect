@@ -207,3 +207,18 @@ async def test_the_retries_end(hass: HomeAssistant, fake_hegel, config_entry) ->
     entity = hass.data["entity_components"]["select"].get_entity(ENTITY)
     assert entity._retry is None
     assert hass.states.get(ENTITY).state == STATE_UNAVAILABLE
+
+
+async def test_a_retry_while_gone_resets_the_count(hass: HomeAssistant, fake_hegel, config_entry) -> None:
+    """Gone before the listener noticed: the retry does nothing and starts afresh next time."""
+    from custom_components.hegel_connect.const import FAVORITES_RETRY_DELAY
+
+    FakeHegel.idle_supported = False
+    await _setup(hass, config_entry)
+    entity = hass.data["entity_components"]["select"].get_entity(ENTITY)
+    assert entity._retries == 1
+    config_entry.runtime_data.connected = False
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=FAVORITES_RETRY_DELAY + 1))
+    await hass.async_block_till_done()
+    assert entity._retries == 0
+    assert entity._retry is None

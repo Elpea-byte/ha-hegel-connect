@@ -513,3 +513,49 @@ async def test_unique_names_are_not_read_or_changed(hass: HomeAssistant, fake_he
     monkeypatch.setattr(FakeHegel, "get_raw", get_raw)
     assert [item["title"] for item in await _search(hass, "xyz")] == ["Sublime", "Joe"]
     assert reads == []
+
+
+@needs_search
+async def test_a_favorite_with_the_same_name_is_told_apart_too(hass: HomeAssistant, fake_hegel, config_entry) -> None:
+    """Classic FM (one country) as a favorite, another Classic FM in the search: both get their slogan."""
+    FakeHegel.search_results = {"radio": [_station("Classic FM", 2)]}
+    _raw(2, _details("Toute la musique classique", 128000))
+    FakeHegel.raw["airable:fav/classic"] = _details("The World's Greatest Music", 128000)
+
+    async def favorites(self) -> list[dict]:
+        return [{"title": "Classic FM", "path": "airable:fav/classic", "id": "fav-classic", "icon": None}]
+
+    from unittest.mock import patch
+
+    with patch.object(FakeHegel, "favorites", favorites):
+        await _setup(hass, config_entry)
+        titles = [item["title"] for item in await _search(hass, "classic")]
+    assert titles == ["Classic FM (The World's Greatest Music)", "Classic FM (Toute la musique classique)"]
+
+
+@needs_search
+async def test_no_answer_while_telling_apart_keeps_the_names_without_more_waits(
+    hass: HomeAssistant, fake_hegel, config_entry, monkeypatch
+) -> None:
+    from custom_components.hegel_connect.api import HegelConnectionError
+
+    FakeHegel.search_results = {"radio": [_station("Radio X", 1), _station("Radio X", 2), _station("Radio Y", 3)]}
+    reads: list[str] = []
+
+    async def gone(self, path: str, roles: str = "@all") -> dict:
+        reads.append(path)
+        raise HegelConnectionError("no answer (TimeoutError)")
+
+    await _setup(hass, config_entry)
+    monkeypatch.setattr(FakeHegel, "get_raw", gone)
+    assert [item["title"] for item in await _search(hass, "zzz")] == ["Radio X", "Radio X", "Radio Y"]
+    assert len(reads) == 2  # both at once, nothing after the amplifier stopped answering
+
+
+@needs_search
+async def test_the_bitrate_is_rounded(hass: HomeAssistant, fake_hegel, config_entry) -> None:
+    FakeHegel.search_results = {"radio": [_station("Radio X", 1), _station("Radio X", 2)]}
+    _raw(1, _details("", 127999))
+    _raw(2, _details("", 256000))
+    await _setup(hass, config_entry)
+    assert [item["title"] for item in await _search(hass, "zzz")] == ["Radio X (128 kbps)", "Radio X (256 kbps)"]

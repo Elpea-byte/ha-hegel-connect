@@ -207,6 +207,8 @@ class HegelAutoStandby(HegelEntity, SelectEntity):
             self._retry = None
             if self.coordinator.connected:
                 await self._async_read()
+            else:
+                self._retries = 0  # gone again: reading on reconnect starts afresh
 
         self._retry = async_call_later(self.hass, FAVORITES_RETRY_DELAY, _again)
 

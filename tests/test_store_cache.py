@@ -134,3 +134,27 @@ async def test_removing_the_entry_removes_the_copy(hass: HomeAssistant, fake_heg
     assert await hass.config_entries.async_remove(entry.entry_id)
     await hass.async_block_till_done()
     assert _key(entry) not in hass_storage
+
+
+async def test_a_failed_firmware_read_keeps_the_known_version(
+    hass: HomeAssistant, fake_hegel, hass_storage: dict, monkeypatch
+) -> None:
+    """firmware() gives None when its read fails; that must not empty the version on the device."""
+    entry = _entry()
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    FakeHegel.reachable = False
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    async def no_firmware(self) -> None:
+        return None
+
+    monkeypatch.setattr(FakeHegel, "firmware", no_firmware)
+    await _connect(hass, entry)
+    assert entry.runtime_data.firmware == "1205.1011"
+    assert _firmware(hass, entry) == "1205.1011"
+    assert hass_storage[_key(entry)]["data"]["firmware"] == "1205.1011"

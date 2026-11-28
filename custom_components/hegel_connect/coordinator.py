@@ -319,7 +319,8 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
         old_firmware = self.firmware
         self.sources = sources or self.sources
         self.volume_max = volume_max
-        self.firmware = firmware
+        # firmware() gives None when that one read fails: keep the version that is known then.
+        self.firmware = firmware = firmware or old_firmware
         self.started_offline = False
         await self._async_save_cache()
         if firmware != old_firmware:
