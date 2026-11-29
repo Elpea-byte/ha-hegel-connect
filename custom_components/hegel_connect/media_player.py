@@ -572,14 +572,9 @@ class HegelMediaPlayer(HegelEntity, MediaPlayerEntity):
                 details = await asyncio.gather(*(self._station_details(rows[i]["path"]) for i in indexes))
             except HegelConnectionError:
                 return rows  # the amplifier stopped answering: the names as they are, no more waits
-            for field, unit in (("slogan", ""), ("bitrate", " kbps")):
-                values = [detail.get(field) for detail in details]
-                if len(set(values)) < 2:
-                    continue  # the same for all: tells nothing apart
-                for i, value in zip(indexes, values, strict=True):
-                    if value:
-                        rows[i] = {**rows[i], "title": f"{rows[i]['title']} ({value}{unit})"}
-                break
+            for i, label in zip(indexes, _labels(details), strict=True):
+                if label:
+                    rows[i] = {**rows[i], "title": f"{rows[i]['title']} ({label})"}
         return rows
 
     async def _station_details(self, path: str) -> dict[str, Any]:
@@ -738,6 +733,25 @@ class HegelMediaPlayer(HegelEntity, MediaPlayerEntity):
             if isinstance(raw, dict):
                 folder = {**raw, **folder} if folder else raw
         return folder, rows
+
+
+def _labels(details: list[dict[str, Any]]) -> list[str | None]:
+    """What tells each of the stations with one name apart: its slogan, or else its bitrate.
+
+    The slogan is used when the slogans differ; a station without one then gets its bitrate, if no other
+    station of that name has the same (seen on an H150: three Classic FM, one without a slogan). When the
+    slogans are all the same, the bitrates are used if they differ. Otherwise no labels.
+    """
+    slogans = [detail.get("slogan") for detail in details]
+    rates = [detail.get("bitrate") for detail in details]
+    if len(set(slogans)) > 1:
+        return [
+            slogan or (f"{rate} kbps" if rate and rates.count(rate) == 1 else None)
+            for slogan, rate in zip(slogans, rates, strict=True)
+        ]
+    if len(set(rates)) > 1:
+        return [f"{rate} kbps" if rate else None for rate in rates]
+    return [None] * len(details)
 
 
 class _SearchPartial(Exception):

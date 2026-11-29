@@ -475,7 +475,7 @@ async def test_stations_with_the_same_name_get_their_slogan(hass: HomeAssistant,
     await _setup(hass, config_entry)
     assert [item["title"] for item in await _search(hass, "classic")] == [
         "Classic FM (The World's Greatest Music)",
-        "Classic FM",
+        "Classic FM (256 kbps)",  # no slogan: its bitrate, which no other Classic FM has (seen on an H150)
         "Classic FM (Toute la musique classique)",
         "Joe",
     ]
