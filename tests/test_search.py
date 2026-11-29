@@ -559,3 +559,43 @@ async def test_the_bitrate_is_rounded(hass: HomeAssistant, fake_hegel, config_en
     _raw(2, _details("", 256000))
     await _setup(hass, config_entry)
     assert [item["title"] for item in await _search(hass, "zzz")] == ["Radio X (128 kbps)", "Radio X (256 kbps)"]
+
+
+@needs_search
+async def test_a_station_without_a_slogan_gets_its_bitrate_also_when_one_with_a_slogan_has_it(
+    hass: HomeAssistant, fake_hegel, config_entry
+) -> None:
+    FakeHegel.search_results = {"radio": [_station("Name", 1), _station("Name", 2), _station("Name", 3)]}
+    _raw(1, _details("Slogan A", 128000))
+    _raw(2, _details("", 128000))
+    _raw(3, _details("Slogan B", 192000))
+    await _setup(hass, config_entry)
+    assert [item["title"] for item in await _search(hass, "zzz")] == [
+        "Name (Slogan A)",
+        "Name (128 kbps)",
+        "Name (Slogan B)",
+    ]
+
+
+async def test_the_reused_form_on_a_gone_amplifier_is_not_replaced() -> None:
+    """No new search form while the amplifier does not answer: it would not help, and every form stays."""
+    from custom_components.hegel_connect.api import HegelConnectionError
+
+    client = HegelClient("192.0.2.10", None)  # type: ignore[arg-type]
+    calls: list[str] = []
+
+    async def get_rows(path: str, start: int = 0, count: int = 50) -> dict:
+        calls.append(f"rows {path}")
+        return {"rows": [{"path": "airable:x/radios", "title": "Radio"}]}
+
+    async def submit(form: str, query: str) -> str:
+        calls.append(f"submit {form}")
+        raise HegelConnectionError("no answer")
+
+    client.get_rows = get_rows  # type: ignore[method-assign]
+    client._submit_search = submit  # type: ignore[method-assign]
+    client._search_forms["airable:x/radios"] = "airable:form1"
+    with pytest.raises(HegelConnectionError):
+        await client.search_airable("radio", "qmusic")
+    assert calls == ["rows airable:", "submit airable:form1"]
+    assert client._search_forms == {"airable:x/radios": "airable:form1"}

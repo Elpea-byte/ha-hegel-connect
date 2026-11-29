@@ -48,6 +48,20 @@ jobs:
       - run: python -c "import homeassistant.const as c; print(c.__version__)"
       - run: pytest -q
 
+  # Known vulnerabilities in the test dependencies. Packages Home Assistant itself pins (such as Pillow)
+  # only warn: this project cannot change them (see .github/scripts/audit_check.py).
+  pip-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+      - run: pip install -r requirements_test.txt pip-audit==2.10.1
+      - run: pip-audit -r requirements_test.txt --progress-spinner off -f json -o audit.json || true
+      - run: python .github/scripts/audit_check.py audit.json
+
   mypy:
     runs-on: ubuntu-latest
     steps:

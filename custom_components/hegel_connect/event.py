@@ -115,7 +115,10 @@ class HegelNowPlaying(HegelEntity, EventEntity):
     def _observe(self) -> None:
         coordinator = self.coordinator
         if not coordinator.connected:
-            return  # the data is old: keep what was seen, so a reconnect does not announce the same track again
+            # The data is old: keep what was seen, so a reconnect does not announce the same track again,
+            # and drop a track that waited for its details (it may never have played).
+            self._cancel_pending()
+            return
         announce, self._seen_state = self._seen_state, True
         data = coordinator.data
         player = data.player
@@ -126,6 +129,10 @@ class HegelNowPlaying(HegelEntity, EventEntity):
         ):
             self._track = None
             self._cancel_pending()
+            return
+        if player.is_cast_receiver:
+            # A Cast message (text-to-speech) in between: no track, and the one that resumes after it is
+            # still the same track, so it does not fire again.
             return
         if player.state != "playing" or not player.title or _is_no_track(player):
             return  # starting up, paused, or a radio station that has not reported a song yet
@@ -151,7 +158,9 @@ class HegelNowPlaying(HegelEntity, EventEntity):
         player = self.coordinator.data.player
         # Still that track (a skip in the meantime has its own wait): fire with what is known now.
         if (
-            self._track is not None
+            self.coordinator.connected
+            and not player.is_cast_receiver
+            and self._track is not None
             and player.state == "playing"
             and player.title
             and _same_track(self._track, _track_key(player))

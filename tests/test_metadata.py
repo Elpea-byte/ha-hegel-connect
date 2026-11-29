@@ -199,3 +199,29 @@ async def test_other_services_are_not_split(hass: HomeAssistant, fake_hegel, con
     assert attributes.get("media_title") == "Intro - Outro"
     assert attributes.get("media_artist") is None
     assert attributes.get("media_channel") is None
+
+
+@pytest.mark.parametrize(
+    ("resource", "quality", "label"),
+    [
+        ({"shortCodec": "DSD", "sampleFrequency": 2822400}, "dsd", "DSD64"),
+        ({"shortCodec": "MP3", "quality": {"qobuzHiRes": True}}, "lossy", "MP3"),  # the codec decides first
+        ({"codec": "unknown", "quality": {"qobuzHiRes": True}}, "hi_res", None),
+        ({"shortCodec": "FLAC"}, "lossless", "FLAC"),  # neither bit depth nor rate reported
+        ({"quality": {"spotifyHifi": True}}, "lossless", "Lossless"),
+        ({"quality": {"airplayBadging": "Hi-Res Lossless"}}, "hi_res", "Hi-Res Lossless"),
+        ({"quality": {"airplayBadging": "Lossless"}}, "lossless", "Lossless"),
+    ],
+)
+def test_quality_and_label_paths(resource: dict[str, Any], quality: str, label: str | None) -> None:
+    player = _player(resource)
+    assert (player.quality, player.codec) == (quality, label)
+
+
+def test_player_data_inside_play_logic_data_is_read() -> None:
+    from custom_components.hegel_connect.api import HegelState
+
+    state = HegelState()
+    assert state.apply_event("player:player/data", {"playLogicData": {"state": "playing"}})
+    assert state.player.state == "playing"
+    assert not state.apply_event("some:other/path", {"x": 1})  # not followed

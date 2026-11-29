@@ -739,14 +739,16 @@ def _labels(details: list[dict[str, Any]]) -> list[str | None]:
     """What tells each of the stations with one name apart: its slogan, or else its bitrate.
 
     The slogan is used when the slogans differ; a station without one then gets its bitrate, if no other
-    station of that name has the same (seen on an H150: three Classic FM, one without a slogan). When the
-    slogans are all the same, the bitrates are used if they differ. Otherwise no labels.
+    station without a slogan has the same (seen on an H150: three Classic FM, one without a slogan; those
+    with a slogan are told apart by it already). When the slogans are all the same, the bitrates are used
+    if they differ. Otherwise no labels.
     """
     slogans = [detail.get("slogan") for detail in details]
     rates = [detail.get("bitrate") for detail in details]
     if len(set(slogans)) > 1:
+        bare = [rate for slogan, rate in zip(slogans, rates, strict=True) if not slogan and rate]
         return [
-            slogan or (f"{rate} kbps" if rate and rates.count(rate) == 1 else None)
+            slogan or (f"{rate} kbps" if rate and bare.count(rate) == 1 else None)
             for slogan, rate in zip(slogans, rates, strict=True)
         ]
     if len(set(rates)) > 1:

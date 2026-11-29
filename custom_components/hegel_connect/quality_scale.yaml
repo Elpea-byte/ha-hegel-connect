@@ -63,8 +63,11 @@ rules:
     status: exempt
     comment: The amplifier's local API has no authentication.
   test-coverage:
-    status: todo
-    comment: 87% measured on dev, and the CI floor in pyproject.toml is 87% too (config_flow.py must stay at 100%). The HTTP client in api.py is still mostly tested through a fake amplifier; client tests against recorded responses come next, towards 95% (ROADMAP 0.8).
+    status: done
+    comment: >-
+      96.8% of lines and branches together, measured on dev for 0.8; the CI floor in pyproject.toml is 95%
+      and config_flow.py must stay at 100%. The HTTP client (api.py, 98%) is tested method by method
+      against answers in the shape an H150 gives (tests/test_client.py, tests/test_api.py).
 
   # Gold
   devices: done

@@ -431,3 +431,43 @@ async def test_the_slogan_and_programmes_are_no_tracks(hass: HomeAssistant, fake
     fake.push("player:player/data", _radio_song("Toto \u2013 Pamela - Radio 10"))  # en dash and the station at the end
     await hass.async_block_till_done()
     assert [(e["artist"], e["title"]) for e in fired] == [("Toto", "Pamela")]
+
+
+# ------------------------------------------------------------------ Cast messages and a lost connection (0.8)
+
+
+def _cast_message(state: str = "playing") -> dict[str, Any]:
+    """What an H150 reports while a Cast message (text-to-speech) plays."""
+    return {
+        "state": state,
+        "mediaRoles": {"id": "cast"},
+        "trackRoles": {
+            "title": "Google Cast",
+            "mediaData": {"metaData": {"serviceName": "Casting Default Media Receiver"}},
+        },
+    }
+
+
+async def test_a_cast_message_in_between_fires_nothing(hass: HomeAssistant, fake_hegel, config_entry, fired) -> None:
+    await _setup(hass, config_entry)
+    fake = fake_hegel[-1]
+    fake.push("player:player/data", _radio_song("Toto - Pamela"))
+    fake.push("player:player/data", _cast_message())
+    fake.push("player:player/data", _cast_message("buffering"))
+    fake.push("player:player/data", _radio_song("Toto - Pamela"))  # the same song carries on
+    await hass.async_block_till_done()
+    await _later(hass, 2)
+    assert [e["title"] for e in fired] == ["Pamela"]
+
+
+async def test_a_waiting_track_does_not_fire_when_the_connection_is_lost(
+    hass: HomeAssistant, fake_hegel, config_entry, fired
+) -> None:
+    await _setup(hass, config_entry)
+    fake = fake_hegel[-1]
+    fake.push("player:player/data", _nas("One", None, None))  # waits for its details
+    await hass.async_block_till_done()
+    await config_entry.runtime_data._async_connection_lost("test")
+    await hass.async_block_till_done()
+    await _later(hass, 2)
+    assert fired == []

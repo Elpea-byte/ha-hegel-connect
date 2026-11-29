@@ -31,7 +31,7 @@ What was tried on an H150 (the scene steps; the spoken message itself was not pl
 - Internet radio starts again (live radio cannot continue); Spotify continues at the same place.
 - After a real Cast message (tried with the script, 0.8 dev) the radio did **not** come back by itself: the amplifier stays on Cast's receiver. Add `media_player.media_play` on the amplifier after the scene; from 0.8 that starts the station from before the message again (new in 0.8, not released yet). The script does this for you.
 - A lower *Maximum volume* wins over the volume in the scene, and mute is restored as it was.
-- The now-playing event fires again for the track that continues, because the stream was interrupted.
+- New in 0.8 (not released yet): the now-playing event ignores the Cast message itself and does not fire again for the track that continues after it. Before 0.8: the now-playing event fires again for the track that continues, because the stream was interrupted.
 
 Playing a link through the DLNA renderer was tried on an H150 (text-to-speech through the built-in *DLNA Digital Media Renderer* integration, which finds the amplifier as a UPnP renderer): the player went to *playing* for 4 seconds and then back to idle. Whether it was audible was not checked. The input stayed *Network* and the volume did not change, but **the radio that played before did not come back**: the amplifier stayed idle, so the scene recipe above is needed there as well. The now-playing event ignores this title.
 
