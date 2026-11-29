@@ -59,7 +59,9 @@ jobs:
           python-version: "3.14"
           cache: pip
       - run: pip install -r requirements_test.txt pip-audit==2.10.1
-      - run: pip-audit -r requirements_test.txt --progress-spinner off -f json -o audit.json || true
+      # --local audits the packages just installed (the same versions the tests use) without solving
+      # requirements_test.txt again in a separate environment.
+      - run: pip-audit --local --progress-spinner off -f json -o audit.json || true
       - run: python .github/scripts/audit_check.py audit.json
 
   mypy:

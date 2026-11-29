@@ -19,7 +19,8 @@ def pinned_by_home_assistant() -> set[str]:
     """Names of the packages Home Assistant pins to an exact version."""
     names = set()
     for requirement in importlib.metadata.requires("homeassistant") or []:
-        match = re.match(r"([A-Za-z0-9_.\-]+)\s*==", requirement)
+        # Extras are allowed before the pin, as in "aiohttp[speedups]==3.13.2".
+        match = re.match(r"([A-Za-z0-9_.\-]+)(?:\[[^\]]*\])?\s*==", requirement)
         if match:
             names.add(match.group(1).lower().replace("_", "-"))
     return names
