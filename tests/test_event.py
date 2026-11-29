@@ -471,3 +471,60 @@ async def test_a_waiting_track_does_not_fire_when_the_connection_is_lost(
     await hass.async_block_till_done()
     await _later(hass, 2)
     assert fired == []
+
+
+# ------------------------------------------------------------------ the final 0.8 round on an H150
+
+
+def _episode(duration_ms: int) -> dict[str, Any]:
+    """A podcast episode as an H150 reports it: title, album and quality first, the length later."""
+    return {
+        "state": "playing",
+        "mediaRoles": {"id": "episodes", "title": "Episodes"},
+        "trackRoles": {
+            "title": "An episode",
+            "mediaData": {
+                "metaData": {"serviceName": "airable Podcasts", "album": "A podcast"},
+                "activeResource": {"codec": "MP3", "sampleFrequency": 44100, "bitsPerSample": 16},
+            },
+        },
+        "status": {"duration": duration_ms},
+    }
+
+
+async def test_a_podcast_episode_waits_for_its_length(hass: HomeAssistant, fake_hegel, config_entry, fired) -> None:
+    """On an H150 the event of an episode had `duration` null while the media player had 1830 s."""
+    await _setup(hass, config_entry)
+    fake = fake_hegel[-1]
+    fake.push("player:player/data", _episode(0))
+    await hass.async_block_till_done()
+    assert fired == []  # waits for the length
+    fake.push("player:player/data", _episode(1830000))
+    await hass.async_block_till_done()
+    assert [(e["title"], e["album"], e["duration"]) for e in fired] == [("An episode", "A podcast", 1830)]
+    await _later(hass, 2)
+    assert len(fired) == 1
+
+
+async def test_a_station_name_before_the_report_says_radio_is_no_track(
+    hass: HomeAssistant, fake_hegel, config_entry, fired
+) -> None:
+    """On an H150 a play queue went on from a NAS track to NPO Klassiek: the first report had only the
+    station name as its title and did not say radio yet, and it fired an event."""
+    await _setup(hass, config_entry)
+    fake = fake_hegel[-1]
+    fake.push("player:player/data", _nas("One", "Album", "FLAC"))
+    await hass.async_block_till_done()
+    fake.push(
+        "player:player/data",
+        {
+            "state": "playing",
+            "mediaRoles": {"id": "station-k", "title": "NPO Klassiek"},
+            "trackRoles": {"title": "NPO Klassiek", "mediaData": {"metaData": {"serviceName": "Airable"}}},
+        },
+    )
+    await hass.async_block_till_done()
+    await _later(hass, 2)
+    fake.push("player:player/data", _radio_song("Dun, Thomas van - Mokum", station="NPO Klassiek"))
+    await hass.async_block_till_done()
+    assert [e["title"] for e in fired] == ["One", "Mokum"]

@@ -21,7 +21,7 @@ PARALLEL_UPDATES = 0
 
 EVENT_TRACK_CHANGED = "track_changed"
 # Seconds to wait for the rest of a new track's details (the first report of a track often lacks the
-# audio quality or the album: seen in the H150 recording and with podcasts on an H150).
+# audio quality, the album or the length: seen in the H150 recording and with podcasts on an H150).
 EVENT_SETTLE = 1.5
 
 
@@ -48,15 +48,29 @@ def _same_track(old: tuple[str | None, ...], new: tuple[str | None, ...]) -> boo
 
 
 def _complete(player: Any) -> bool:
-    """Everything a new track reports has arrived (Spotify never reports a codec, radio has no album)."""
+    """Everything a new track reports has arrived.
+
+    Spotify never reports a codec; radio has no album and no length. A podcast episode on an H150 reports
+    its length only after its title, album and quality.
+    """
     if player.service == "Spotify":
         return True
-    return player.quality is not None and (player.album is not None or player.is_radio)
+    if player.is_radio:
+        return player.quality is not None
+    return player.quality is not None and player.album is not None and player.duration is not None
 
 
 def _is_no_track(player: Any) -> bool:
-    """The text the amplifier shows is no song (see metadata.is_non_track)."""
-    return is_non_track(player.title, station=player.station, slogan=player.slogan, service=player.service)
+    """The text the amplifier shows is no song (see metadata.is_non_track).
+
+    A report without an artist or album whose title is the name of what plays (mediaRoles) is a station
+    that has not said yet that it is radio: on an H150 a play queue went on from a NAS track to
+    *NPO Klassiek* with only that name as the title.
+    """
+    station = player.station
+    if station is None and not player.artist and not player.album:
+        station = player.container_title
+    return is_non_track(player.title, station=station, slogan=player.slogan, service=player.service)
 
 
 class HegelNowPlaying(HegelEntity, EventEntity):
@@ -74,8 +88,8 @@ class HegelNowPlaying(HegelEntity, EventEntity):
     the song title (``Artist - Title`` is split into artist and title; the station is
     in ``station``). A station that never reports a song title gives no events.
 
-    The first report of a new track can come without its audio quality or album: the event then waits up
-    to EVENT_SETTLE seconds for them and fires once, with what is known by then. Details that arrive after
+    The first report of a new track can come without its audio quality, album or length: the event then
+    waits up to EVENT_SETTLE seconds for them and fires once, with what is known by then. Details that arrive after
     the event do not fire it again. Spotify never reports a codec, so it fires at once.
 
     Disabled until you enable it: each event stores the track in the recorder.
@@ -163,6 +177,7 @@ class HegelNowPlaying(HegelEntity, EventEntity):
             and self._track is not None
             and player.state == "playing"
             and player.title
+            and not _is_no_track(player)
             and _same_track(self._track, _track_key(player))
         ):
             self._fire()

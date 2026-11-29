@@ -338,7 +338,16 @@ class PlayerData:
     @property
     def station(self) -> str | None:
         """Name of the radio station; None when something else plays."""
-        name = _dig(self.raw, "mediaRoles", "title") if self.is_radio else None
+        return self.container_title if self.is_radio else None
+
+    @property
+    def container_title(self) -> str | None:
+        """Name of what plays as a whole (mediaRoles): the station, album, playlist or podcast list.
+
+        Also there when a report does not yet say it is radio (seen on an H150 when a play queue went
+        on from a NAS track to a station: the first report had only the station name as its title).
+        """
+        name = _dig(self.raw, "mediaRoles", "title")
         return name if isinstance(name, str) and name else None
 
     @property
