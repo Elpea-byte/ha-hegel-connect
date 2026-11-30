@@ -7,6 +7,10 @@ blueprint:
     if it is still on that input: if you started music in the meantime, it keeps
     playing. Use the amplifier's own name for the input (as in its own menu, for
     example "Optical 1"); a name you gave the input in the options works too.
+    The amplifier may already do the switching on by itself: Hegel says the H150
+    wakes and selects the input when a digital input gets a signal. This blueprint
+    is then useful for a TV on an analog input, for a set volume, or for standby
+    when the TV switches off.
   domain: automation
   homeassistant:
     min_version: 2025.4.0
