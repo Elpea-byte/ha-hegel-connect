@@ -9,7 +9,49 @@ from __future__ import annotations
 # Stream codes some stations send as the title around their commercials: never worth showing.
 TECHNICAL_MARKERS = frozenset({"commercial-in", "commercial-out", "ad break"})
 # Whole titles that are a programme part, not a song (Dutch stations send these).
-NON_TRACK_TITLES = frozenset({"reclame", "nieuws", "weer", "verkeer", "jingle", "promo"})
+# Whole radio titles that are no song, in the six languages of the integration. Only a whole title counts
+# ("Huey Lewis & The News - Hip to Be Square" stays a song), and only on radio (an album track may be called
+# "Weather"). Compared after casefold, so the accents stay.
+NON_TRACK_TITLES = frozenset(
+    {
+        # English
+        "commercial",
+        "commercial break",
+        "advertisement",
+        "advert",
+        "station id",
+        "news",
+        "weather",
+        "traffic",
+        "jingle",
+        "promo",
+        # Dutch
+        "reclame",
+        "nieuws",
+        "weer",
+        "verkeer",
+        # Norwegian
+        "reklame",
+        "nyheter",
+        "vær",
+        "trafikk",
+        # German
+        "werbung",
+        "nachrichten",
+        "wetter",
+        "verkehr",
+        # French (no bare "pub": too short to be sure)
+        "publicité",
+        "météo",
+        "infos",
+        "info trafic",
+        # Spanish
+        "publicidad",
+        "noticias",
+        "el tiempo",
+        "tráfico",
+    }
+)
 # What the amplifier shows while it plays a link from outside (an announcement through the DLNA renderer).
 LINK_TITLES = frozenset({"home assistant", "upnp renderer"})
 MEDIA_SERVERS = "media servers"
@@ -80,8 +122,10 @@ def is_non_track(
     """
     text = title.strip().casefold()
     name = (station or "").strip().casefold()
-    if not text or text in TECHNICAL_MARKERS or text in NON_TRACK_TITLES:
+    if not text or text in TECHNICAL_MARKERS:
         return True
+    if name and text in NON_TRACK_TITLES:
+        return True  # radio only: see NON_TRACK_TITLES
     if name and text == name:
         return True
     if slogan and text == slogan.strip().casefold():

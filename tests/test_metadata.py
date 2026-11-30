@@ -88,6 +88,50 @@ def test_songs_stay_songs(title: str, station: str | None) -> None:
     assert not is_non_track(title, station=station)
 
 
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Commercial break",
+        "Station ID",
+        "News",
+        "Advertisement",
+        "Reclame",
+        "Nyheter",
+        "Vær",
+        "Werbung",
+        "Nachrichten",
+        "Publicité",
+        "MÉTÉO",  # capitals with accents
+        "Info trafic",
+        "Publicidad",
+        "El tiempo",
+        "Tráfico",
+    ],
+)
+def test_whole_titles_in_six_languages_are_no_tracks(title: str) -> None:
+    assert is_non_track(title, station="Radio 10")
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Huey Lewis & The News - Hip to Be Square",
+        "Crowded House - Weather With You",
+        "Traffic - Dear Mr. Fantasy",
+        "News from Nowhere",
+        "Pub",  # no bare French "pub"
+    ],
+)
+def test_songs_with_those_words_stay_songs(title: str) -> None:
+    assert not is_non_track(title, station="Radio 10")
+
+
+@pytest.mark.parametrize("title", ["Weather", "News", "Jingle"])
+def test_an_album_track_with_such_a_title_stays_a_song(title: str) -> None:
+    """Outside radio (a NAS, a streaming service) a track may be called just "Weather"."""
+    assert not is_non_track(title, service="Media Servers")
+
+
 # ------------------------------------------------------------------ PlayerData: fields and the audio format
 
 
