@@ -126,6 +126,21 @@ def test_songs_with_those_words_stay_songs(title: str) -> None:
     assert not is_non_track(title, station="Radio 10")
 
 
+@pytest.mark.parametrize(
+    ("title", "service"),
+    [
+        ("Title Placeholder Episode ID: 123456", "airable Podcasts"),  # as an H150 reports it
+        ("title placeholder", None),
+    ],
+)
+def test_a_podcast_placeholder_is_no_track(title: str, service: str | None) -> None:
+    assert is_non_track(title, service=service)
+
+
+def test_a_title_with_placeholder_later_on_stays_a_song() -> None:
+    assert not is_non_track("The Title Placeholder Blues", service="Media Servers")
+
+
 @pytest.mark.parametrize("title", ["Weather", "News", "Jingle"])
 def test_an_album_track_with_such_a_title_stays_a_song(title: str) -> None:
     """Outside radio (a NAS, a streaming service) a track may be called just "Weather"."""
