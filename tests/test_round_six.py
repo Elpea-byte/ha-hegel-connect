@@ -5,6 +5,9 @@
 - A podcast episode played from its list reports its length in its resource before the status has it.
 - A change of auto standby from another app is pushed by the amplifier.
 - Music cast with a title and an artist is a song, unlike a text-to-speech message.
+
+The retest of 1d64b31 the same day passed all four, and showed a NAS track whose event came without its codec:
+the sample rate and bit depth (so the quality) arrived before the codec.
 """
 
 from __future__ import annotations
@@ -189,3 +192,43 @@ async def test_music_cast_with_its_details_fires(hass: HomeAssistant, fake_hegel
     await hass.async_block_till_done()
     await _later(hass, 2)
     assert [(e["title"], e["artist"]) for e in fired] == [("Testnummer", "Testartiest")]
+
+
+def _nas_track(codec: str | None) -> dict[str, Any]:
+    """A NAS track as an H150 reported it in the retest: the format (so Hi-Res) first, the codec name a moment later."""
+    resource: dict[str, Any] = {"mimeType": "audio/flac", "sampleFrequency": 192000, "bitsPerSample": 24}
+    if codec:
+        resource["shortCodec"] = codec
+    return {
+        "state": "playing",
+        "mediaRoles": {"id": "nas-1"},
+        "trackRoles": {
+            "title": "The Birth Of A Band",
+            "mediaData": {"metaData": {"serviceName": "UPnP", "album": "Album"}, "activeResource": resource},
+        },
+        "status": {"duration": 175000},
+    }
+
+
+async def test_a_nas_track_waits_for_its_codec(hass: HomeAssistant, fake_hegel, config_entry, fired) -> None:
+    await _setup(hass, config_entry, ("now_playing", "event"))
+    fake = fake_hegel[-1]
+    fake.push("player:player/data", _nas_track(None))
+    await hass.async_block_till_done()
+    assert fired == []  # Hi-Res is known, the codec is not yet
+    fake.push("player:player/data", _nas_track("FLAC"))
+    await hass.async_block_till_done()
+    assert [(e["codec"], e["audio_quality"], e["duration"]) for e in fired] == [("FLAC", "hi_res", 175)]
+    await _later(hass, 2)
+    assert len(fired) == 1
+
+
+async def test_a_track_without_a_codec_still_fires_after_the_wait(
+    hass: HomeAssistant, fake_hegel, config_entry, fired
+) -> None:
+    """Cast and some media servers never report a codec: the event fires after EVENT_SETTLE anyway."""
+    await _setup(hass, config_entry, ("now_playing", "event"))
+    fake_hegel[-1].push("player:player/data", _nas_track(None))
+    await hass.async_block_till_done()
+    await _later(hass, 2)
+    assert [(e["codec"], e["audio_quality"]) for e in fired] == [(None, "hi_res")]

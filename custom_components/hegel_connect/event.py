@@ -51,14 +51,20 @@ def _complete(player: Any) -> bool:
     """Everything a new track reports has arrived.
 
     Spotify never reports a codec; radio has no album and no length. A podcast episode on an H150 reports
-    its length only after its title, album and quality.
+    its length only after its title, album and quality, and a NAS track can report its sample rate and bit
+    depth (so its quality) before its codec (seen on an H150: an event with Hi-Res but no codec).
     """
     if player.service == "Spotify":
         return True
     if player.is_radio:
         # A station played from a list can come without its name, which is read once (see the coordinator).
         return player.quality is not None and player.station is not None
-    return player.quality is not None and player.album is not None and player.duration is not None
+    return (
+        player.quality is not None
+        and player.short_codec is not None
+        and player.album is not None
+        and player.duration is not None
+    )
 
 
 def _is_no_track(player: Any) -> bool:
@@ -89,7 +95,7 @@ class HegelNowPlaying(HegelEntity, EventEntity):
     the song title (``Artist - Title`` is split into artist and title; the station is
     in ``station``). A station that never reports a song title gives no events.
 
-    The first report of a new track can come without its audio quality, album or length: the event then
+    The first report of a new track can come without its audio quality, codec, album or length: the event then
     waits up to EVENT_SETTLE seconds for them and fires once, with what is known by then. Details that arrive after
     the event do not fire it again. Spotify never reports a codec, so it fires at once.
 
