@@ -147,8 +147,10 @@ class HegelAutoStandby(HegelEntity, SelectEntity):
     Optional and disabled by default. It is a setting of the streamer inside the
     amplifier (not the standby timer in the amplifier's own menu): the amplifier
     counts the time itself, also when Home Assistant is not running. While music
-    plays it does not count. The choices (off, 5, 10, 20 minutes) are read from the
-    amplifier, and so is the value, when Home Assistant connects and now and then.
+    plays or is paused it does not count (seen on an H150: 28 minutes paused, no
+    standby). The choices (off, 5, 10, 20 minutes) are read from the amplifier, and
+    so is the value, when Home Assistant connects, now and then, and at once when it
+    is changed elsewhere (the amplifier pushes it).
     """
 
     _attr_translation_key = "auto_standby"
@@ -163,6 +165,8 @@ class HegelAutoStandby(HegelEntity, SelectEntity):
         # A read that failed right after the amplifier started is tried again (like the radio favorites).
         self._retries = 0
         self._retry: CALLBACK_TYPE | None = None
+        # The last value the amplifier pushed, so a value read later is not overwritten by an old push.
+        self._pushed: int | None = None
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -228,6 +232,10 @@ class HegelAutoStandby(HegelEntity, SelectEntity):
             # Back from a lost connection: read it again.
             self.coordinator.config_entry.async_create_task(self.hass, self._async_read())
         self._was_connected = connected
+        pushed = self.coordinator.data.idle_time if self.coordinator.data is not None else None
+        if connected and pushed is not None and pushed != self._pushed:
+            # Changed elsewhere (the amplifier pushes it, seen on an H150): show it at once.
+            self._pushed = self._seconds = pushed
         super()._handle_coordinator_update()
 
     @property

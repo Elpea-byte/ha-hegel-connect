@@ -56,7 +56,8 @@ def _complete(player: Any) -> bool:
     if player.service == "Spotify":
         return True
     if player.is_radio:
-        return player.quality is not None
+        # A station played from a list can come without its name, which is read once (see the coordinator).
+        return player.quality is not None and player.station is not None
     return player.quality is not None and player.album is not None and player.duration is not None
 
 
@@ -144,9 +145,9 @@ class HegelNowPlaying(HegelEntity, EventEntity):
             self._track = None
             self._cancel_pending()
             return
-        if player.is_cast_receiver:
+        if player.is_cast_message:
             # A Cast message (text-to-speech) in between: no track, and the one that resumes after it is
-            # still the same track, so it does not fire again.
+            # still the same track, so it does not fire again. Music cast with a title and an artist is a song.
             return
         if player.state != "playing" or not player.title or _is_no_track(player):
             return  # starting up, paused, or a radio station that has not reported a song yet
@@ -173,7 +174,7 @@ class HegelNowPlaying(HegelEntity, EventEntity):
         # Still that track (a skip in the meantime has its own wait): fire with what is known now.
         if (
             self.coordinator.connected
-            and not player.is_cast_receiver
+            and not player.is_cast_message
             and self._track is not None
             and player.state == "playing"
             and player.title

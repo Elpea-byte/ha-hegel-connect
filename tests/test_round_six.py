@@ -1,0 +1,191 @@
+"""What the H150 round of 1 December 2026 (dev 6732191) showed, as tests.
+
+- A station played from *Recently played* reports the history list instead of the station: no name, so its
+  name and programme names looked like songs. The name is read once from the station's own path.
+- A podcast episode played from its list reports its length in its resource before the status has it.
+- A change of auto standby from another app is pushed by the amplifier.
+- Music cast with a title and an artist is a song, unlike a text-to-speech message.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
+import pytest
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+from custom_components.hegel_connect.api import PATH_MAX_IDLE_TIME, PlayerData
+
+from .conftest import FakeHegel
+
+EVENT = "event.hegel_h150_now_playing"
+STATION_PATH = "airable:radio/npo-klassiek"
+
+
+async def _setup(hass: HomeAssistant, config_entry, *enable: tuple[str, str]) -> None:
+    """Set up, with (disabled by default) entities enabled as a user who switched them on."""
+    config_entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    for key, domain in enable:
+        registry.async_get_or_create(
+            domain,
+            "hegel_connect",
+            f"{config_entry.unique_id}_{key}",
+            config_entry=config_entry,
+            suggested_object_id=f"hegel_h150_{key}",
+            translation_key=key,
+        )
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+
+@pytest.fixture
+def fired(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """The data of every event the now-playing entity fires (a new event changes its state)."""
+    seen: list[dict[str, Any]] = []
+
+    @callback
+    def _changed(event) -> None:
+        old, new = event.data["old_state"], event.data["new_state"]
+        if event.data["entity_id"] == EVENT and old and new and old.state != new.state:
+            seen.append(dict(new.attributes))
+
+    hass.bus.async_listen("state_changed", _changed)
+    return seen
+
+
+async def _later(hass: HomeAssistant, seconds: float) -> None:
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds))
+    await hass.async_block_till_done()
+
+
+def _from_history(title: str) -> dict[str, Any]:
+    """A station played from Recently played, as an H150 reports it: the history list has no name."""
+    return {
+        "state": "playing",
+        "mediaRoles": {"type": "container", "path": "playhistory:", "containerPlayable": True},
+        "trackRoles": {
+            "title": title,
+            "path": STATION_PATH,
+            "mediaData": {
+                "metaData": {"serviceName": "airable Radio", "radioStation": True},
+                "activeResource": {"codec": "MP3", "sampleFrequency": 48000, "bitsPerSample": 16},
+            },
+        },
+    }
+
+
+async def test_a_station_from_the_history_gets_its_name(hass: HomeAssistant, fake_hegel, config_entry, fired) -> None:
+    FakeHegel.raw[STATION_PATH] = {"type": "container", "title": "NPO Klassiek", "audioType": "audioBroadcast"}
+    await _setup(hass, config_entry, ("now_playing", "event"))
+    fake = fake_hegel[-1]
+    for title in ("NPO Klassiek", "NPO Klassiek - De Klassieken - AVROTROS"):
+        fake.push("player:player/data", _from_history(title))
+        await hass.async_block_till_done()
+    await _later(hass, 2)
+    assert fired == []  # the station name and a programme are no songs
+    fake.push("player:player/data", _from_history("Trevor Duncan - The Girl From Corsica"))
+    await hass.async_block_till_done()
+    assert [(e["artist"], e["title"], e["station"]) for e in fired] == [
+        ("Trevor Duncan", "The Girl From Corsica", "NPO Klassiek")
+    ]
+    assert hass.states.get("media_player.hegel_h150").attributes["media_channel"] == "NPO Klassiek"
+
+
+async def test_the_station_name_is_read_once(hass: HomeAssistant, fake_hegel, config_entry, monkeypatch) -> None:
+    reads: list[str] = []
+
+    async def get_raw(self, path: str, roles: str = "@all") -> dict:
+        reads.append(path)
+        return {"title": "NPO Klassiek"}
+
+    monkeypatch.setattr(FakeHegel, "get_raw", get_raw)
+    await _setup(hass, config_entry)
+    fake = fake_hegel[-1]
+    for title in ("NPO Klassiek", "A - B", "C - D"):
+        fake.push("player:player/data", _from_history(title))
+        await hass.async_block_till_done()
+    assert reads == [STATION_PATH]
+
+
+async def test_a_station_name_that_cannot_be_read_is_not_asked_again(
+    hass: HomeAssistant, fake_hegel, config_entry, fired, monkeypatch
+) -> None:
+    from custom_components.hegel_connect.api import HegelError
+
+    reads: list[str] = []
+
+    async def refused(self, path: str, roles: str = "@all") -> dict:
+        reads.append(path)
+        raise HegelError("getData 500")
+
+    monkeypatch.setattr(FakeHegel, "get_raw", refused)
+    await _setup(hass, config_entry, ("now_playing", "event"))
+    fake = fake_hegel[-1]
+    fake.push("player:player/data", _from_history("A - B"))
+    fake.push("player:player/data", _from_history("C - D"))
+    await hass.async_block_till_done()
+    await _later(hass, 2)
+    assert reads == [STATION_PATH]
+    # Without a name the song still fires after the wait.
+    assert [e["title"] for e in fired] == ["D"]
+
+
+def test_the_length_comes_from_the_resource_first() -> None:
+    """A podcast episode from its list on an H150: the resource has the length before the status."""
+    resource = {"codec": "MP3", "duration": 1799000}
+    assert PlayerData({"trackRoles": {"mediaData": {"activeResource": resource}}}).duration == 1799
+    listed = {"trackRoles": {"mediaData": {"resources": [{"duration": 4554000}]}}, "status": {"duration": 0}}
+    assert PlayerData(listed).duration == 4554
+    assert PlayerData({"status": {"duration": 30000}}).duration == 30
+    assert PlayerData({"trackRoles": {"mediaData": {"resources": [{"duration": True}]}}}).duration is None
+    assert PlayerData({}).duration is None
+
+
+async def test_auto_standby_changed_elsewhere_shows_at_once(hass: HomeAssistant, fake_hegel, config_entry) -> None:
+    await _setup(hass, config_entry, ("auto_standby", "select"))
+    entity = "select.hegel_h150_auto_standby"
+    assert hass.states.get(entity).state == "off"
+    fake = fake_hegel[-1]
+    fake.push(PATH_MAX_IDLE_TIME, {"type": "i32_", "i32_": 1200})
+    await hass.async_block_till_done()
+    assert hass.states.get(entity).state == "20_min"
+    fake.push(PATH_MAX_IDLE_TIME, {"type": "string_", "string_": "x"})  # not a number: ignored
+    await hass.async_block_till_done()
+    assert hass.states.get(entity).state == "20_min"
+
+
+def _cast(title: str | None, artist: str | None) -> dict[str, Any]:
+    meta: dict[str, Any] = {"serviceName": "Casting Default Media Receiver"}
+    if artist:
+        meta["artist"] = artist
+    track: dict[str, Any] = {"mediaData": {"metaData": meta}}
+    if title:
+        track["title"] = title
+    return {"state": "playing", "mediaRoles": {"id": "cast"}, "trackRoles": track}
+
+
+def test_a_cast_message_and_cast_music() -> None:
+    assert PlayerData(_cast("Google Cast", None)).is_cast_message
+    assert PlayerData(_cast("Hello", None)).is_cast_message  # text without an artist
+    assert PlayerData(_cast(None, None)).is_cast_message
+    music = PlayerData(_cast("Testnummer", "Testartiest"))
+    assert music.is_cast_receiver
+    assert not music.is_cast_message
+
+
+async def test_music_cast_with_its_details_fires(hass: HomeAssistant, fake_hegel, config_entry, fired) -> None:
+    await _setup(hass, config_entry, ("now_playing", "event"))
+    fake = fake_hegel[-1]
+    fake.push("player:player/data", _cast("Google Cast", None))
+    await hass.async_block_till_done()
+    await _later(hass, 2)
+    assert fired == []
+    fake.push("player:player/data", _cast("Testnummer", "Testartiest"))
+    await hass.async_block_till_done()
+    await _later(hass, 2)
+    assert [(e["title"], e["artist"]) for e in fired] == [("Testnummer", "Testartiest")]

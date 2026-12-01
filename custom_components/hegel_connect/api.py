@@ -63,6 +63,8 @@ EVENT_PATHS: tuple[str, ...] = (
     PATH_VOLUME_TYPE,
     PATH_PLAYER,
     PATH_PLAY_MODE,
+    # Auto standby: seen on an H150, a change from another app comes as an event at once.
+    PATH_MAX_IDLE_TIME,
 )
 
 # Play modes as the amplifier names them (shuffle x repeat).
@@ -205,6 +207,8 @@ class PlayerData:
     raw: dict[str, Any] = field(default_factory=dict)
     # The real title when the amplifier reports a placeholder (a podcast episode), see HegelState.track_titles.
     known_title: str | None = None
+    # The station's name when the report has none (see HegelState.station_titles).
+    known_station: str | None = None
 
     @property
     def track_keys(self) -> list[str]:
@@ -228,6 +232,20 @@ class PlayerData:
         return CAST_RECEIVER in str(self._meta.get("serviceName") or "") or (
             _dig(self.raw, "trackRoles", "title") == CAST_TITLE
         )
+
+    @property
+    def is_cast_message(self) -> bool:
+        """Cast's receiver with no song: text-to-speech, or a link without a title and an artist.
+
+        Music cast with its details (seen on an H150: a title, an artist and an album) is a song.
+        """
+        return self.is_cast_receiver and (self.title in (None, CAST_TITLE) or not self.artist)
+
+    @property
+    def track_path(self) -> str | None:
+        """Path of the track itself (for a station played from a list, the path of the station)."""
+        path = _dig(self.raw, "trackRoles", "path")
+        return path if isinstance(path, str) and path else None
 
     @property
     def service_id(self) -> str | None:
@@ -338,7 +356,7 @@ class PlayerData:
     @property
     def station(self) -> str | None:
         """Name of the radio station; None when something else plays."""
-        return self.container_title if self.is_radio else None
+        return (self.container_title or self.known_station) if self.is_radio else None
 
     @property
     def container_title(self) -> str | None:
@@ -381,7 +399,14 @@ class PlayerData:
     def duration(self) -> int | None:
         """Track length in seconds; None for radio and unknown."""
         ms = _dig(self.raw, "status", "duration")
-        return round(ms / 1000) if isinstance(ms, (int, float)) and ms > 0 else None
+        if not isinstance(ms, (int, float)) or ms <= 0:
+            # A podcast episode played from its list reports its length here first (seen on an H150).
+            resources = _dig(self.raw, "trackRoles", "mediaData", "resources")
+            first = resources[0] if isinstance(resources, list) and resources else {}
+            ms = self._resource.get("duration") or (first.get("duration") if isinstance(first, dict) else None)
+        if isinstance(ms, bool) or not isinstance(ms, (int, float)) or ms <= 0:
+            return None
+        return round(ms / 1000)
 
     @property
     def short_codec(self) -> str | None:
@@ -497,6 +522,11 @@ class HegelState:
     position_at: datetime | None = None
     # Real titles of tracks by id and path (shared with the client, which adds the tracks it starts).
     track_titles: dict[str, str] = field(default_factory=dict)
+    # Station names by track path, for a station that plays from a list without its name (shared with the
+    # client; the coordinator reads a missing name once).
+    station_titles: dict[str, str] = field(default_factory=dict)
+    # Auto standby in seconds, when the amplifier pushed it (None until a change comes).
+    idle_time: int | None = None
 
     def set_play_time(self, value: Any) -> None:
         ms = unwrap(value)
@@ -531,6 +561,12 @@ class HegelState:
         if path == PATH_VOLUME_TYPE:
             self.volume_fixed = int(unwrap(value)) == 1
             return True
+        if path == PATH_MAX_IDLE_TIME:
+            seconds = unwrap(value)
+            if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds < 0:
+                return False
+            self.idle_time = seconds
+            return True
         if path == PATH_PLAY_MODE:
             mode = unwrap(value)
             self.play_mode = mode if isinstance(mode, str) else None
@@ -546,6 +582,8 @@ class HegelState:
                 player.known_title = next(known, None)
             elif player.title:
                 remember_title(self.track_titles, player.track_keys, player.title)
+            if player.track_path:
+                player.known_station = self.station_titles.get(player.track_path)
             if (player.title, player.duration) != (old.title, old.duration):
                 # Next track: start at 0 at once instead of showing the old track's
                 # position until it is read again (the progress bar would run backwards).
@@ -626,6 +664,8 @@ class HegelClient:
         self._search_forms: dict[str, str] = {}
         # Real titles of the tracks this client started (see HegelState.track_titles).
         self.track_titles: dict[str, str] = {}
+        # Names of stations that played without one (see HegelState.station_titles).
+        self.station_titles: dict[str, str] = {}
 
     # ---------------------------------------------------------------- basics
 
@@ -794,7 +834,7 @@ class HegelClient:
 
     async def fetch_state(self) -> HegelState:
         """Read everything once (used at start-up and after reconnecting)."""
-        state = HegelState(track_titles=self.track_titles)
+        state = HegelState(track_titles=self.track_titles, station_titles=self.station_titles)
         state.apply_event(PATH_POWER, await self.get_value(PATH_POWER))
         for path in (PATH_VOLUME, PATH_MUTE, PATH_SOURCE, PATH_VOLUME_TYPE):
             try:

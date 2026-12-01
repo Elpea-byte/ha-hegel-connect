@@ -43,7 +43,8 @@ def test_unwrap_typed_values() -> None:
 def test_snapshot_state() -> None:
     state = HegelState()
     for path in EVENT_PATHS:
-        state.apply_event(path, snapshot_value(path))
+        if path in FIXTURE["snap"]:  # auto standby is not in the recording
+            state.apply_event(path, snapshot_value(path))
     assert state.is_on
     assert state.play_mode == "normal"
     assert state.volume == 17

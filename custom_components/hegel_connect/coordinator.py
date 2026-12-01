@@ -118,6 +118,8 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
         # stop can start it again like a favorite. At most RADIO_PATHS_KEPT ids are kept.
         self._started_radio: tuple[str, str | None] | None = None
         self.radio_paths: dict[str, str] = {}
+        # Station paths whose name is being read or could not be read (see _read_station_name).
+        self._station_reads: set[str] = set()
         # Favorites read again after a start that gave none (see async_refresh_favorites).
         self._favorites_retries = 0
         self._favorites_retry: Callable[[], None] | None = None
@@ -362,7 +364,47 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
         something_else = state.player.state in ("playing", "paused") and not state.player.is_cast_receiver
         if self.data is not None and state.last_radio_id is None and not something_else:
             state.last_radio_id, state.last_radio_path = self.data.last_radio_id, self.data.last_radio_path
+        self._read_station_name(state)
         return state
+
+    def _read_station_name(self, state: HegelState) -> None:
+        """Read the name of a station that plays without one, once per station.
+
+        Seen on an H150: a station played from *Recently played* reports the history list instead of the
+        station (no name), so the station name and its programme names looked like songs. The station's own
+        path (the track path) gives the name.
+        """
+        player = state.player
+        path = player.track_path
+        if (
+            not player.is_radio
+            or player.station
+            or not path
+            or path in self.client.station_titles
+            or path in self._station_reads
+        ):
+            return
+        self._station_reads.add(path)
+        self.config_entry.async_create_task(self.hass, self._async_read_station_name(path))
+
+    async def _async_read_station_name(self, path: str) -> None:
+        try:
+            data = await self.client.get_raw(path)
+        except HegelError as err:
+            _LOGGER.debug("Could not read the station name of %s: %s", path, err)
+            return  # stays in _station_reads: not asked again on every report
+        title = data.get("title") if isinstance(data, dict) else None
+        if not isinstance(title, str) or not title:
+            return
+        names = self.client.station_titles
+        names[path] = title
+        self._station_reads.discard(path)
+        while len(names) > RADIO_PATHS_KEPT:
+            names.pop(next(iter(names)))
+        state = self.data
+        if state is not None and state.player.track_path == path:
+            state.player.known_station = title
+            self.async_set_updated_data(state)
 
     def last_radio_path(self) -> str | None:
         """Path of the station that played last, if radio was the last thing played.
@@ -528,6 +570,7 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
             self._remember(state)
         if player_changed:
             self._bind_started_radio(state)
+            self._read_station_name(state)
         if changed:
             self.async_set_updated_data(state)
 
