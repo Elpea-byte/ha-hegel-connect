@@ -23,7 +23,7 @@ rules:
   config-flow: done
   dependency-transparency:
     status: todo
-    comment: The client lives in api.py (no Home Assistant imports). Before a core submission it moves to its own PyPI library, released from CI.
+    comment: The client lives in api.py (no Home Assistant imports). In 0.9 it moves to its own PyPI library, released from CI.
   docs-actions:
     status: exempt
     comment: No custom actions.

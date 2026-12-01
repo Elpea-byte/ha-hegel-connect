@@ -6,7 +6,7 @@
 
 ## What 1.0 means
 
-Version 1.0 is the point where Hegel Connect is stable and finished enough that it could be submitted to Home Assistant core as it is: entities, attributes and actions stay as they are (semantic versioning), the documentation is complete, the tests are thorough and the amplifier library is published on its own. Getting into core is a separate step after 1.0, with its own review. It is the goal that sets the quality bar, not something that is promised.
+Version 1.0 is the point where Hegel Connect is stable and finished, at the quality of a Home Assistant core integration: entities, attributes and actions stay as they are (semantic versioning), the documentation is complete, the tests are thorough and the amplifier library is published on its own. Hegel Connect stays in the Home Assistant Marketplace (the HACS default list) at 1.0 and after. Since 1 December 2026 Home Assistant core no longer accepts new integrations: new ones go to the Marketplace, and core only takes in integrations the Home Assistant team picks and invites itself; you cannot apply ([announcement](https://contributors.home-assistant.io/blog/2026/12/01/new-integrations-go-to-the-marketplace/)). Core quality is still the bar, not core itself.
 
 The Home Assistant [integration quality scale](https://developers.home-assistant.io/docs/core/integration-quality-scale/) is the checklist. [`quality_scale.yaml`](../custom_components/hegel_connect/quality_scale.yaml) keeps an honest list of what is done and what is still open.
 
@@ -81,9 +81,9 @@ There is no fixed schedule. The plan follows what is actually done:
 
 **0.9** (planned), own library and quality:
 
-- **Open:** `api.py` becomes a separate Python package in its own repository, published on PyPI from GitHub Actions (trusted publishing), with its own tests; the integration requires it in `manifest.json`. The split is decided with the open questions below.
+- **Open:** `api.py` becomes a separate Python package in its own repository, published on PyPI from GitHub Actions (trusted publishing), with its own tests; the integration requires it in `manifest.json`. The split is decided with the questions under *Home Assistant core* below.
 - **Open:** every rule in `quality_scale.yaml` is done or exempt.
-- **Open:** typed models in the library instead of the raw player dictionary, and a small core (power, volume, input, push) with browse, search and settings as extensions, so a first core pull request with only the media player stays small.
+- **Open:** typed models in the library instead of the raw player dictionary, and a small core (power, volume, input, push) with browse, search and settings as extensions, so the library stays easy to read and to test (and a core integration could start from that small core, should Home Assistant ever invite one).
 - **Open:** in the library, a small catalogue of settings (path, value type, check) with one generic read and one generic write, so each new `settings:/` entity is a line instead of new code, and the push loop with its reconnect and a `watch()` or callback interface inside the library, so `coordinator.py` stays thin. Both are part of the split above.
 - **Open (research):** the amplifier's MAC address as a device connection, if the web API gives it; checked first against how it works together with Google Cast and DLNA entries of the same device.
 - **Open:** announcements through the media player itself: `play_media` with a link or a `media-source://` item (text-to-speech), and `announce: true` (the `MEDIA_ANNOUNCE` feature) that puts the amplifier back afterwards: power, input, volume and mute, and the station or Spotify that played, without a now-playing event for the message. First a short test on an H150, not committed, to find which way plays a link audibly: the amplifier's own player (`player:player/control` with the link as a resource) or UPnP `AVTransport` (`SetAVTransportURI` and `Play`), and what the amplifier reports while and after it plays. Built only if one of them works; until then the announcement blueprint stays the way to do it.
@@ -129,16 +129,26 @@ Merged as documentation-only changes whenever they are ready, independent of the
 - **Open:** a listening-quality overview recipe with `history_stats`: how much you listen in Hi-Res, lossless or lossy, and per streaming service ([#37](../../../discussions/37)).
 - **Done:** *Which entity or attribute to use in a trigger* ([#28](../../../discussions/28)), in [REFERENCE.md](REFERENCE.md). It replaces the idea of device triggers and conditions: Home Assistant no longer accepts new device automations and points to entity triggers, and our states and attributes are already available as such, so nothing is built for it. The one case a plain state change cannot cover, a new track with all its details, is handled by the now-playing event (built in 0.7).
 
-## After 1.0: Home Assistant core
+## Home Assistant core: by invitation only
+
+**Since 1 December 2026 Home Assistant core takes no new integrations** ([announcement](https://contributors.home-assistant.io/blog/2026/12/01/new-integrations-go-to-the-marketplace/), read on 2026-12-01). What it says:
+
+- New integrations are published in the Marketplace, which is built into Home Assistant since 2026.11. Hegel Connect already is there (the HACS default list).
+- Core only takes in new integrations through its own curation: the Home Assistant team picks the ones it thinks belong in core (much used, brands, partners, or grown big in the Marketplace) and invites them. You cannot apply, on purpose.
+- Open pull requests for new integrations are closed with a pointer to the Marketplace, apart from a few that are invited.
+- What a Marketplace integration still misses, according to the announcement: Home Assistant suggests a core integration when it finds a matching device on the network. The team works on closing such gaps.
+
+**What that means here:** no core pull request is planned, and the question below is not posted. The quality scale stays the checklist, the library still goes to PyPI in 0.9 (the quality scale's *dependency transparency*, and a library others can use), and the notes and questions below are kept for the case that Home Assistant ever invites Hegel Connect.
+
+If an invitation comes, these points from the developer documentation still apply (checked again at that moment):
 
 - A new core integration normally starts with one platform per pull request, so the media player would go first and the sensors, number, select and binary sensor follow.
 - Core uses its own translation process: the English `strings.json` goes in, other languages come through Home Assistant's translation tool, so the separate language files of this repository do not move along as they are.
 - Documentation lives on home-assistant.io, not in the README.
-- All of this is checked against the then-current developer documentation before a pull request is opened.
 
-## Open questions before core
+### Questions for the case of an invitation
 
-These are questions, not decisions. They decide where 0.9 and 1.0 aim, so they are researched first and answered with the Home Assistant developers before any core work starts.
+These were researched before core closed, and are kept as background.
 
 1. **Core already has a `hegel` integration** for the IP-control models (H95, H120, H190, H190V, H390, H590 and Röst, TCP port 50001, push updates): see its [documentation](https://www.home-assistant.io/integrations/hegel/). Hegel Connect is for the streaming platform (H150, H200, H400, H600), which talks through a web API instead. Would core accept a second, separate Hegel integration, or ask for one integration with two protocols? This decides the domain name, the library name and whether 0.9 to 1.0 are aimed right. **Found (read on 2026-11-17), each marked as fact or interpretation:**
 
@@ -150,11 +160,11 @@ These are questions, not decisions. They decide where 0.9 and 1.0 aim, so they a
 - *Not found:* the pull requests that added `yamaha_musiccast`, `denonavr` and `webostv`, and what reviewers said about a separate domain. The searches only turned up [core pull request 9258](https://github.com/home-assistant/core/pull/9258) (the MusicCast work, where a contributor noted that a part of it would better be a separate pull request) and [home-assistant.io pull request 3295](https://github.com/home-assistant/home-assistant.io/pull/3295) (its documentation), not a discussion of domains. The history of `homeassistant/components/yamaha_musiccast`, `denonavr` and `webostv` on GitHub is the next thing to read.
 - *Interpretation:* the domain name matters more than it looks. `hegel_connect` is a custom domain; a core domain would be chosen with the reviewers, and the library would need a name that does not clash with the other Hegel integrations (for example the community `hegel_streaming`).
 
-**Question to ask (drafted, not posted):**
+**Question to ask (drafted; not posted, and not to be posted unless Home Assistant invites Hegel Connect):**
 
 > Hi! I maintain Hegel Connect, a custom integration (domain `hegel_connect`) for Hegel's streaming amplifiers (H150, H200, H400, H600). It talks to the amplifier's local web API with a push event queue; the library has no Home Assistant imports and is meant to go to PyPI. Core already has a `hegel` integration, but it is for the older IP-control models (H95, H120, H190, H190V, H390, H590 and Röst) and uses a different protocol (TCP 50001); the streaming models do not answer it. I see that core keeps several integrations of one brand side by side in `homeassistant/brands` (for example `yamaha` with `yamaha_musiccast`, and `denon` with `denonavr` and `heos`). Before I spend time on a core submission: would you accept a second, separate integration for the Hegel streaming platform next to `hegel`, listed under the same brand, or would you rather have one `hegel` integration with two protocols? And is there a naming rule for the domain and the library that I should follow?
 
-2. **A core pull request needs the library on PyPI and one platform first.** The [contributing guide](https://developers.home-assistant.io/docs/core/integration/contributing_to_core) asks for the communication logic in an external library and for new integrations to be small, with a single platform; the quality scale rule *dependency transparency* (see `quality_scale.yaml`) is about the library's own repository and releases. Is `api.py` (810 lines, including browse and radio) split so that a media-player-only first pull request is possible? **Today:** no. The client mixes power, volume, playback, browse, favorites and settings (auto standby). **Next step:** decide the split while moving `api.py` into its own package in 0.9, so the library already has a small core and the optional parts can follow in later releases.
+2. **A core pull request would need the library on PyPI and one platform first.** The [contributing guide](https://developers.home-assistant.io/docs/core/integration/contributing_to_core) asks for the communication logic in an external library and for new integrations to be small, with a single platform; the quality scale rule *dependency transparency* (see `quality_scale.yaml`) is about the library's own repository and releases. Is `api.py` (810 lines, including browse and radio) split so that a media-player-only first pull request is possible? **Today:** no. The client mixes power, volume, playback, browse, favorites and settings (auto standby). **Next step:** decide the split while moving `api.py` into its own package in 0.9, so the library already has a small core and the optional parts can follow in later releases.
 
 ## Help wanted
 

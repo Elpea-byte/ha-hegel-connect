@@ -79,6 +79,7 @@ Each item says what was tried on an H150; everything is also covered by automate
 - Test coverage is 96.8% (lines and branches) and the CI now requires 95% (it was 87%). The HTTP client is tested method by method against answers in the shape an H150 gives: device info, the full read, every command, playing tracks and folders, the radio favorites, the push queue and the check for older models. A new `pip-audit` job checks the test dependencies for known vulnerabilities; it warns for packages that Home Assistant itself pins (at this time Pillow 12.3.0) and fails for any other.
 
 ### Documentation
+- The roadmap follows Home Assistant's announcement of 1 December 2026 that core no longer accepts new integrations (new ones go to the Marketplace; core only invites the ones it picks): Hegel Connect stays in the Marketplace, 1.0 aims at core quality rather than a core submission, and the core questions are kept only for the case of an invitation.
 - The H150 recording used by the tests still had a real Airable cloud id, hidden inside the encoded `airable:context:` values; those values are now a placeholder.
 
 ## [0.7.0] - 2026-11-26
