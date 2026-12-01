@@ -141,7 +141,9 @@ class _Episodes(HegelClient):
     async def get_raw(self, path: str, roles: str = "@all") -> Any:
         return self.item
 
-    async def get_rows(self, path: str, start: int = 0, count: int = 50) -> dict[str, Any]:
+    async def get_rows(
+        self, path: str, start: int = 0, count: int = 50, timeout: float | None = None
+    ) -> dict[str, Any]:
         raise self.rows_error
 
     async def activate(self, path: str, value: dict[str, Any] | None = None, **extra: Any) -> None:

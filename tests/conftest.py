@@ -201,7 +201,7 @@ class FakeHegel:
     rows: ClassVar[dict[str, dict]] = {}
     raw: ClassVar[dict[str, dict]] = {}
 
-    async def get_rows(self, path: str, start: int = 0, count: int = 50) -> dict:
+    async def get_rows(self, path: str, start: int = 0, count: int = 50, timeout: float | None = None) -> dict:
         data = FakeHegel.rows.get(path, {"rows": [], "roles": {"title": path}})
         rows = data.get("rows", [])
         return {**data, "rows": rows[start : start + count], "rowsCount": len(rows)}

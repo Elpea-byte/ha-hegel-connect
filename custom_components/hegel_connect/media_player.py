@@ -55,6 +55,9 @@ FAVORITES_ID = "favorites"
 TRACK_PREFIX = "track:"
 BROWSE_PAGE = 100
 BROWSE_MAX = 1000
+# Seconds to wait for a folder: a large folder on a media server can take longer than a normal request
+# (seen on an H150: a NAS folder with many albums gave no answer within the usual 10 seconds).
+BROWSE_TIMEOUT = 30
 # Media server folders that hold no music (the amplifier only plays audio)
 _NON_AUDIO_TITLES = {
     "photo",
@@ -714,11 +717,11 @@ class HegelMediaPlayer(HegelEntity, MediaPlayerEntity):
     async def _rows(self, path: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """The folder itself and all its rows (large libraries are read in pages)."""
         client = self.coordinator.client
-        data = await client.get_rows(path, 0, BROWSE_PAGE)
+        data = await client.get_rows(path, 0, BROWSE_PAGE, timeout=BROWSE_TIMEOUT)
         rows = [r for r in data.get("rows", []) if isinstance(r, dict)]
         total = data.get("rowsCount")
         while isinstance(total, int) and len(rows) < min(total, BROWSE_MAX):
-            more = await client.get_rows(path, len(rows), BROWSE_PAGE)
+            more = await client.get_rows(path, len(rows), BROWSE_PAGE, timeout=BROWSE_TIMEOUT)
             page = [r for r in more.get("rows", []) if isinstance(r, dict)]
             if not page:
                 break

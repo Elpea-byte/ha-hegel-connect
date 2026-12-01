@@ -714,12 +714,18 @@ class HegelClient:
             data = data["value"]
         return unwrap(data)
 
-    async def get_rows(self, path: str, start: int = 0, count: int = 50) -> dict[str, Any]:
-        """A list on the amplifier (inputs, favorites, browse folders)."""
+    async def get_rows(
+        self, path: str, start: int = 0, count: int = 50, timeout: float | None = None
+    ) -> dict[str, Any]:
+        """A list on the amplifier (inputs, favorites, browse folders).
+
+        ``timeout`` overrides the request timeout: a large folder on a media server can take longer.
+        """
         data = await self._request(
             "GET",
             "getRows",
             params={"path": path, "roles": "@all", "from": str(start), "to": str(start + count)},
+            timeout=timeout,
         )
         return data if isinstance(data, dict) else {}
 

@@ -7,7 +7,8 @@
 - Music cast with a title and an artist is a song, unlike a text-to-speech message.
 
 The retest of 1d64b31 the same day passed all four, and showed a NAS track whose event came without its codec:
-the sample rate and bit depth (so the quality) arrived before the codec.
+the sample rate and bit depth (so the quality) arrived before the codec. The round of 9d9d68e passed, and showed a
+large NAS folder that did not open in the media browser within the usual 10 seconds.
 """
 
 from __future__ import annotations
@@ -232,3 +233,42 @@ async def test_a_track_without_a_codec_still_fires_after_the_wait(
     await hass.async_block_till_done()
     await _later(hass, 2)
     assert [(e["codec"], e["audio_quality"]) for e in fired] == [(None, "hi_res")]
+
+
+async def test_the_client_passes_a_longer_timeout_for_a_folder(monkeypatch) -> None:
+    from custom_components.hegel_connect.api import HegelClient
+
+    seen: list[float | None] = []
+
+    async def request(self, method, endpoint, *, params=None, payload=None, timeout=None):
+        seen.append(timeout)
+        return {"rows": []}
+
+    monkeypatch.setattr(HegelClient, "_request", request)
+    client = HegelClient("192.0.2.10", None)  # type: ignore[arg-type]
+    await client.get_rows("upnp:folder", 0, 100, timeout=30)
+    await client.get_rows("upnp:folder")
+    assert seen == [30, None]  # None: the usual request timeout
+
+
+async def test_browsing_a_folder_waits_longer(
+    hass: HomeAssistant, fake_hegel, config_entry, hass_ws_client, monkeypatch
+) -> None:
+    from custom_components.hegel_connect.media_player import BROWSE_TIMEOUT
+
+    from .test_media_player import ALBUM, _browse, _library
+
+    timeouts: list[float | None] = []
+    plain = FakeHegel.get_rows
+
+    async def get_rows(self, path: str, start: int = 0, count: int = 50, timeout: float | None = None) -> dict:
+        if path == ALBUM:
+            timeouts.append(timeout)
+        return await plain(self, path, start, count, timeout)
+
+    monkeypatch.setattr(FakeHegel, "get_rows", get_rows)
+    _library()
+    await _setup(hass, config_entry)
+    album = await _browse(hass, await hass_ws_client(hass), ALBUM)
+    assert album["title"] == "Best of"
+    assert timeouts and set(timeouts) == {BROWSE_TIMEOUT}

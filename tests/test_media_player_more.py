@@ -113,7 +113,7 @@ async def test_the_favorites_folder_is_found_on_the_amplifier(
 async def test_a_folder_the_amplifier_refuses_shows_an_error(
     hass: HomeAssistant, fake_hegel, config_entry, hass_ws_client, monkeypatch
 ) -> None:
-    async def refused(self, path: str, start: int = 0, count: int = 50) -> dict:
+    async def refused(self, path: str, start: int = 0, count: int = 50, timeout: float | None = None) -> dict:
         raise HegelError("getRows 500")
 
     await _setup(hass, config_entry)
