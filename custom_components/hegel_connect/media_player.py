@@ -405,8 +405,9 @@ class HegelMediaPlayer(HegelEntity, MediaPlayerEntity):
             # or pull a Spotify session over from another device. Start music on purpose instead.
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="nothing_to_resume")
         # After a Cast message (text-to-speech) the player stays on Cast's receiver, "buffering": nothing of
-        # the listener plays then, so resume what played before the message (seen on an H150).
-        cast = data.player.is_cast_receiver
+        # the listener plays then, so resume what played before the message (seen on an H150). Paused cast
+        # music is resumed like any other paused stream.
+        cast = data.player.is_cast_message
         if ((data.last_service if cast else data.player.service) or data.last_service) == "Spotify":
             await self._run(client.resume_spotify())
             return

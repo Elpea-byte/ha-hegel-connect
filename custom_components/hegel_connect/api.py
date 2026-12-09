@@ -224,10 +224,10 @@ class PlayerData:
 
     @property
     def is_cast_receiver(self) -> bool:
-        """A Google Cast message plays (text-to-speech): the player then shows Cast's own receiver.
+        """Google Cast plays through Cast's own receiver: a message (text-to-speech) or cast music.
 
         Seen on an H150: service "Casting Default Media Receiver", title "Google Cast" (either is enough, since
-        a first report can come without the metadata).
+        a first report can come without the metadata). Whether it is a message or a song: is_cast_message.
         """
         return CAST_RECEIVER in str(self._meta.get("serviceName") or "") or (
             _dig(self.raw, "trackRoles", "title") == CAST_TITLE
@@ -527,6 +527,9 @@ class HegelState:
     station_titles: dict[str, str] = field(default_factory=dict)
     # Auto standby in seconds, when the amplifier pushed it (None until a change comes).
     idle_time: int | None = None
+    # How many auto-standby pushes this state has applied: a push of the same value as before (changed back
+    # in the Hegel app) is still a new push.
+    idle_time_updates: int = 0
 
     def set_play_time(self, value: Any) -> None:
         ms = unwrap(value)
@@ -566,6 +569,7 @@ class HegelState:
             if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds < 0:
                 return False
             self.idle_time = seconds
+            self.idle_time_updates += 1
             return True
         if path == PATH_PLAY_MODE:
             mode = unwrap(value)
@@ -588,8 +592,9 @@ class HegelState:
                 # Next track: start at 0 at once instead of showing the old track's
                 # position until it is read again (the progress bar would run backwards).
                 self.set_play_time(0)
-            if player.is_cast_receiver:
+            if player.is_cast_message:
                 # A Cast message is no listening session: keep what played before it, so play can resume that.
+                # Cast music (a title and an artist) is one, and counts like any other service.
                 return True
             if player.service:
                 self.last_service = player.service

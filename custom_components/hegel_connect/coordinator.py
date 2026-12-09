@@ -119,7 +119,9 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
         self._started_radio: tuple[str, str | None] | None = None
         self.radio_paths: dict[str, str] = {}
         # Station paths whose name is being read or could not be read (see _read_station_name).
-        self._station_reads: set[str] = set()
+        # Station paths whose name is being read or could not be read on this connection: not asked again on
+        # every report. Insertion-ordered, at most RADIO_PATHS_KEPT, and emptied when the connection is lost.
+        self._station_reads: dict[str, None] = {}
         # Favorites read again after a start that gave none (see async_refresh_favorites).
         self._favorites_retries = 0
         self._favorites_retry: Callable[[], None] | None = None
@@ -360,8 +362,8 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
         """Keep what a fresh read cannot know (the last streaming service)."""
         if self.data is not None and not state.last_service:
             state.last_service = self.data.last_service
-        # The last station stays unless something else really plays (also through a Cast message).
-        something_else = state.player.state in ("playing", "paused") and not state.player.is_cast_receiver
+        # The last station stays unless something else really plays (not a Cast message; cast music does count).
+        something_else = state.player.state in ("playing", "paused") and not state.player.is_cast_message
         if self.data is not None and state.last_radio_id is None and not something_else:
             state.last_radio_id, state.last_radio_path = self.data.last_radio_id, self.data.last_radio_path
         self._read_station_name(state)
@@ -384,7 +386,9 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
             or path in self._station_reads
         ):
             return
-        self._station_reads.add(path)
+        self._station_reads[path] = None
+        while len(self._station_reads) > RADIO_PATHS_KEPT:
+            self._station_reads.pop(next(iter(self._station_reads)))
         self.config_entry.async_create_task(self.hass, self._async_read_station_name(path))
 
     async def _async_read_station_name(self, path: str) -> None:
@@ -392,13 +396,13 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
             data = await self.client.get_raw(path)
         except HegelError as err:
             _LOGGER.debug("Could not read the station name of %s: %s", path, err)
-            return  # stays in _station_reads: not asked again on every report
+            return  # stays in _station_reads: not asked again on every report until the connection is lost
         title = data.get("title") if isinstance(data, dict) else None
         if not isinstance(title, str) or not title:
             return
         names = self.client.station_titles
         names[path] = title
-        self._station_reads.discard(path)
+        self._station_reads.pop(path, None)
         while len(names) > RADIO_PATHS_KEPT:
             names.pop(next(iter(names)))
         state = self.data
@@ -537,6 +541,8 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
             self._watch_unreachable()
             self._cancel_favorites_retry()
             self._favorites_retries = 0
+            # A name that could not be read (a hiccup) is tried again after the reconnect.
+            self._station_reads.clear()
             self.async_update_listeners()
 
     def _apply(self, events: list[dict[str, Any]]) -> None:

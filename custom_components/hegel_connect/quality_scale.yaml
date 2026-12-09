@@ -11,8 +11,9 @@ rules:
     status: done
     comment: >-
       Local push (event queue). Two things are re-read on a timer, only while connected: the radio favorites list
-      (every 6 hours), and the auto-standby setting when its optional select is enabled (every
-      15 minutes; the amplifier does not report a change of it; it is also read when the connection returns).
+      (every 6 hours), and the auto-standby setting when its optional select is enabled (every 15 minutes, and
+      when the connection returns). A change of auto standby is pushed by the amplifier (seen on an H150) and
+      shown at once; the timed read is a fallback and reads the choices.
   brands: done
   common-modules:
     status: done

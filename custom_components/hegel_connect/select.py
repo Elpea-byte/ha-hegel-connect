@@ -11,7 +11,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 
 from . import HegelConfigEntry
-from .api import NETWORK_SOURCE_NAME, HegelError
+from .api import NETWORK_SOURCE_NAME, HegelError, HegelState
 from .const import AUTO_STANDBY_INTERVAL, FAVORITES_RETRIES, FAVORITES_RETRY_DELAY
 from .coordinator import HegelCoordinator
 from .entity import HegelEntity
@@ -165,8 +165,9 @@ class HegelAutoStandby(HegelEntity, SelectEntity):
         # A read that failed right after the amplifier started is tried again (like the radio favorites).
         self._retries = 0
         self._retry: CALLBACK_TYPE | None = None
-        # The last value the amplifier pushed, so a value read later is not overwritten by an old push.
-        self._pushed: int | None = None
+        # The last push that was taken over: the state and how many pushes it had applied. A value read or set
+        # later is not overwritten by an old push, and a push back to an earlier value still counts.
+        self._push_seen: tuple[HegelState, int] | None = None
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -174,6 +175,7 @@ class HegelAutoStandby(HegelEntity, SelectEntity):
         self.async_on_remove(self._cancel_retry)
         if self.coordinator.connected:
             self._was_connected = True
+            self._push_seen = self._push_mark()  # pushes from before the entity was added are old
             await self._async_read()
 
     async def _async_tick(self, _now: object) -> None:
@@ -221,22 +223,34 @@ class HegelAutoStandby(HegelEntity, SelectEntity):
             self._retry()
             self._retry = None
 
+    def _push_mark(self) -> tuple[HegelState, int] | None:
+        data = self.coordinator.data
+        return (data, data.idle_time_updates) if data is not None else None
+
     @callback
     def _handle_coordinator_update(self) -> None:
         connected = self.coordinator.connected
+        mark = self._push_mark()
         if not connected:
             self._seconds = None  # do not show the old value for a moment when the connection returns
             self._cancel_retry()
             self._retries = 0
-        if connected and not self._was_connected:
-            # Back from a lost connection: read it again.
+            self._push_seen = None
+        elif not self._was_connected:
+            # Back from a lost connection: read it again; pushes from before are old.
+            self._push_seen = mark
             self.coordinator.config_entry.async_create_task(self.hass, self._async_read())
-        self._was_connected = connected
-        pushed = self.coordinator.data.idle_time if self.coordinator.data is not None else None
-        if connected and pushed is not None and pushed != self._pushed:
+        elif mark is not None and not self._same_push(mark):
             # Changed elsewhere (the amplifier pushes it, seen on an H150): show it at once.
-            self._pushed = self._seconds = pushed
+            self._push_seen = mark
+            if mark[0].idle_time is not None:
+                self._seconds = mark[0].idle_time
+        self._was_connected = connected
         super()._handle_coordinator_update()
+
+    def _same_push(self, mark: tuple[HegelState, int]) -> bool:
+        seen = self._push_seen
+        return seen is not None and seen[0] is mark[0] and seen[1] == mark[1]
 
     @property
     def available(self) -> bool:
