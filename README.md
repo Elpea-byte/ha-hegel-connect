@@ -66,6 +66,7 @@ You get one device with a **media player** (power, volume, mute, inputs, playbac
 | [Start volume per input and remember volume](https://github.com/Elpea-byte/ha-hegel-connect/blob/main/docs/volume-per-input.md) | The volume that is set when Home Assistant switches input |
 | [Auto standby](https://github.com/Elpea-byte/ha-hegel-connect/blob/main/docs/auto-standby.md) | The amplifier's own idle timer (5, 10 or 20 minutes). New in 0.7 |
 | [Now-playing event](https://github.com/Elpea-byte/ha-hegel-connect/blob/main/docs/now-playing.md) | One event per new track, for listening logs and notifications. New in 0.7 |
+| [Reconnect and Refresh radio favorites](https://github.com/Elpea-byte/ha-hegel-connect/blob/main/docs/REFERENCE.md#entities) | Two buttons: try to reach the amplifier now, and read the radio favorites now. New in 0.8, not released yet |
 
 **Inputs:** Settings > Devices & services > Hegel Connect > *Configure* lets you hide inputs you do not use and give inputs your own name, for example *RCA* → *TV*. This only changes how Home Assistant shows them; automations can still use the amplifier's own names. Renaming reloads the integration once, so the start volume entities get the new name.
 
@@ -132,7 +133,7 @@ Hegel Connect is free and stays free. If it makes your listening a bit easier yo
 
 Hegel Connect is a hobby project, shared for free and **used at your own risk**. It is provided "as is", without any warranty, and the maintainer and contributors are **not liable for any damage** to your amplifier, speakers, hearing, other equipment or data, or for any other loss, however caused. See the [MIT license](https://github.com/Elpea-byte/ha-hegel-connect/blob/main/LICENSE) for the full terms.
 
-Hegel Connect only uses the amplifier's own local API, the same one the Hegel Control app and the amplifier's web page use. It makes no firmware or configuration changes; it only switches power, input, volume, mute and playback, like the app does. Volume commands from Home Assistant (including your automations) can be loud: set **Maximum volume** on the device page to protect your speakers and ears.
+Hegel Connect only uses the amplifier's own local API, the same one the Hegel Control app and the amplifier's web page use. It makes no firmware changes, and it changes no setting of the amplifier except the optional *Auto standby* timer when you set it; otherwise it only switches power, input, volume, mute and playback, like the app does. Volume commands from Home Assistant (including your automations) can be loud: set **Maximum volume** on the device page to protect your speakers and ears.
 
 This is not an official Hegel product, and Hegel Music Systems AS does not support it. For problems with the integration, open an issue here, not with Hegel support.
 
