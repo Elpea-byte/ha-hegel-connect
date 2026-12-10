@@ -548,6 +548,7 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
     def _apply(self, events: list[dict[str, Any]]) -> None:
         state = self.data or HegelState()
         was_on = state.is_on
+        old_title = state.player.title
         changed = False
         player_changed = False
         volume_changed = False
@@ -562,6 +563,9 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
                 changed |= applied
                 player_changed |= applied and path == PATH_PLAYER
                 volume_changed |= applied and path == PATH_VOLUME
+        if player_changed and state.player.title != old_title:
+            # One line per track change, so a log can show what the play time read right after it gave.
+            _LOGGER.debug("Track changed: %r -> %r", old_title, state.player.title)
         # Just after a seek the amplifier is still buffering; the seek check reads the position.
         if player_changed and state.is_on and self._seek_check is None:
             if state.player.duration:
@@ -667,6 +671,7 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
         except HegelError as err:
             _LOGGER.debug("Play time not available: %s", err)
             return
+        _LOGGER.debug("Play time read: %r ms (%r)", value, self.data.player.title if self.data else None)
         if self.data is not None:
             self.data.set_play_time(value)
             self.async_set_updated_data(self.data)

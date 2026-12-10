@@ -56,7 +56,7 @@ TRACK_PREFIX = "track:"
 BROWSE_PAGE = 100
 BROWSE_MAX = 1000
 # Seconds to wait for a folder: a large folder on a media server can take longer than a normal request
-# (seen on an H150: a NAS folder with many albums gave no answer within the usual 10 seconds).
+# (seen on an H150: a large NAS folder gave no answer within the usual 10 seconds).
 BROWSE_TIMEOUT = 30
 # Media server folders that hold no music (the amplifier only plays audio)
 _NON_AUDIO_TITLES = {

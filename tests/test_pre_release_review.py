@@ -265,3 +265,29 @@ async def test_the_station_reads_stay_bounded(hass: HomeAssistant, fake_hegel, c
     await hass.async_block_till_done()
     assert len(coordinator._station_reads) == RADIO_PATHS_KEPT
     assert "airable:radio/0" not in coordinator._station_reads  # the oldest went first
+
+
+# ------------------------------------------------------------------ debug lines around a track change
+
+
+async def test_a_track_change_and_its_play_time_are_logged_at_debug(
+    hass: HomeAssistant, fake_hegel, config_entry, caplog
+) -> None:
+    """From the H150 round of 641dc29: a report about the position needs to show what the amplifier answered."""
+    import logging
+
+    caplog.set_level(logging.DEBUG, logger="custom_components.hegel_connect.coordinator")
+    await _setup(hass, config_entry)
+    fake = fake_hegel[-1]
+    track = {
+        "state": "playing",
+        "trackRoles": {"title": "04 - Something", "mediaData": {"metaData": {"serviceName": "UPnP"}}},
+        "status": {"duration": 183000},
+    }
+    await _push(hass, fake, "player:player/data", track)
+    assert "Track changed:" in caplog.text
+    assert "'04 - Something'" in caplog.text
+    assert "Play time read:" in caplog.text
+    caplog.clear()
+    await _push(hass, fake, "player:player/data", {**track, "state": "paused"})
+    assert "Track changed:" not in caplog.text  # the same track: no line

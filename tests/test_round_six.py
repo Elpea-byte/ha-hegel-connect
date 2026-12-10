@@ -204,7 +204,7 @@ def _nas_track(codec: str | None) -> dict[str, Any]:
         "state": "playing",
         "mediaRoles": {"id": "nas-1"},
         "trackRoles": {
-            "title": "The Birth Of A Band",
+            "title": "Track One",
             "mediaData": {"metaData": {"serviceName": "UPnP", "album": "Album"}, "activeResource": resource},
         },
         "status": {"duration": 175000},
