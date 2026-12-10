@@ -25,6 +25,7 @@ Quick check: on a streaming model `http://<amplifier-address>/webclient/` opens 
 
 Own an H400 or H600? Please [send a model report](https://github.com/Elpea-byte/ha-hegel-connect/issues/new?template=model_report.yml), even if everything works. It takes five minutes and helps everyone. A report on more services of an H200 is welcome too: only status, artwork, track info and pause/play were confirmed there.
 
+<!-- ha-marketplace:exclude-start -->
 ## Install
 
 Needs Home Assistant 2025.4 or newer (developed and tested on 2026.11). Hegel Connect is in the default list of HACS, so you can search for it by name. Home Assistant 2026.11 replaced HACS with a built-in **Marketplace** (Settings > Marketplace); both use the same repositories.
@@ -41,6 +42,8 @@ The button opens this repository on your own Home Assistant (you enter its addre
 - **Manual:** copy `custom_components/hegel_connect` to the `custom_components` folder of your Home Assistant configuration and restart.
 
 Updating to Home Assistant 2026.11 carries your HACS installs and custom repositories over to the Marketplace by itself.
+
+<!-- ha-marketplace:exclude-end -->
 
 ## Set up
 
