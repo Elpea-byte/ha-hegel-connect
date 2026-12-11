@@ -98,3 +98,59 @@ actions:
       entity_id: media_player.hegel_h150
 ```
 
+
+## How much you listen in Hi-Res
+
+How many hours this week you listened in Hi-Res, lossless or lossy, and per streaming service ([#37](https://github.com/Elpea-byte/ha-hegel-connect/discussions/37)). Home Assistant's *History stats* counts how long an entity had a state. The audio quality sensor keeps its value while the music is paused, so a template sensor first turns it into "what plays now":
+
+```yaml
+template:
+  - sensor:
+      - name: Hegel listening quality
+        unique_id: hegel_listening_quality
+        state: >-
+          {{ states('sensor.hegel_h150_audio_quality')
+             if is_state('media_player.hegel_h150', 'playing') else 'not_playing' }}
+      - name: Hegel listening service
+        unique_id: hegel_listening_service
+        state: >-
+          {{ states('sensor.hegel_h150_streaming_service')
+             if is_state('media_player.hegel_h150', 'playing') else 'not_playing' }}
+
+sensor:
+  - platform: history_stats
+    name: Hi-Res this week
+    entity_id: sensor.hegel_listening_quality
+    state: hi_res
+    type: time
+    start: "{{ today_at() - timedelta(days=now().weekday()) }}"
+    end: "{{ now() }}"
+  - platform: history_stats
+    name: CD quality or lossless this week
+    entity_id: sensor.hegel_listening_quality
+    state: [cd, lossless]
+    type: time
+    start: "{{ today_at() - timedelta(days=now().weekday()) }}"
+    end: "{{ now() }}"
+  - platform: history_stats
+    name: Lossy this week
+    entity_id: sensor.hegel_listening_quality
+    state: lossy
+    type: time
+    start: "{{ today_at() - timedelta(days=now().weekday()) }}"
+    end: "{{ now() }}"
+  - platform: history_stats
+    name: Spotify this week
+    entity_id: sensor.hegel_listening_service
+    state: Spotify
+    type: time
+    start: "{{ today_at() - timedelta(days=now().weekday()) }}"
+    end: "{{ now() }}"
+```
+
+- The values are hours (`type: time`); a statistics graph or an entities card on a dashboard shows them per day or week.
+- `dsd` is a quality of its own; add it to a list (`state: [hi_res, dsd]`) if you count DSD as Hi-Res. While a radio station plays, the quality is usually `lossy`.
+- The service is the name the amplifier reports, for example `Spotify`, `TIDAL` or `Airable` (internet radio); see the streaming service sensor's history for yours.
+- History stats reads the recorder's history, which keeps 10 days by default: enough for *this week*. For a month, set `purge_keep_days` of the [recorder](https://www.home-assistant.io/integrations/recorder/) to at least 31.
+- Entity ids follow the language of Home Assistant when the entities were added (in Dutch `sensor.hegel_h150_geluidskwaliteit`); use the ids from your device page.
+- Both template sensors and History stats can also be made in the interface, as helpers (Settings > Devices & services > Helpers).
