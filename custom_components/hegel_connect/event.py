@@ -223,4 +223,5 @@ class HegelNowPlaying(HegelEntity, EventEntity):
             "duration": player.duration,
             "channels": player.channels,
             "playback_source": player.playback_source,
+            "content_type": player.content_type,
         }

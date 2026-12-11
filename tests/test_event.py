@@ -392,6 +392,7 @@ async def test_a_complete_track_fires_at_once(hass: HomeAssistant, fake_hegel, c
     await hass.async_block_till_done()
     assert [e["title"] for e in fired] == ["One"]
     assert "playback_source" in fired[0]
+    assert fired[0]["content_type"] == "music"
 
 
 # ------------------------------------------------------------------ radio rules from metadata.py (0.8)
@@ -421,6 +422,7 @@ async def test_radio_titles_that_differ_in_capitals_fire_once(
     await hass.async_block_till_done()
     assert [(e["artist"], e["title"]) for e in fired] == [("Toto", "Pamela")]
     assert fired[0]["channels"] == 2
+    assert fired[0]["content_type"] == "radio"
 
 
 async def test_the_slogan_and_programmes_are_no_tracks(hass: HomeAssistant, fake_hegel, config_entry, fired) -> None:
@@ -528,3 +530,15 @@ async def test_a_station_name_before_the_report_says_radio_is_no_track(
     fake.push("player:player/data", _radio_song("Dun, Thomas van - Mokum", station="NPO Klassiek"))
     await hass.async_block_till_done()
     assert [e["title"] for e in fired] == ["One", "Mokum"]
+
+
+async def test_a_radio_title_with_broken_accents_fires_repaired(
+    hass: HomeAssistant, fake_hegel, config_entry, fired
+) -> None:
+    """0.9: UTF-8 read as Latin-1 ("CafÃ©") is repaired before the event fires."""
+    await _setup(hass, config_entry)
+    fake = fake_hegel[-1]
+    fake.push("player:player/data", _radio_song("Bj\u00c3\u00b6rk - Jo\u00c3\u00a9ga"))
+    await hass.async_block_till_done()
+    assert [(e["artist"], e["title"]) for e in fired] == [("Bj\u00f6rk", "Jo\u00e9ga")]
+    assert hass.states.get("media_player.hegel_h150").attributes["media_title"] == "Jo\u00e9ga"

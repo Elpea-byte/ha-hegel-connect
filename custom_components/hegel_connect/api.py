@@ -170,6 +170,33 @@ CAST_TITLE = "Google Cast"
 TRACK_TITLES_KEPT = 100
 
 
+# Signs of UTF-8 read as Latin-1 or Windows-1252 ("é" arrives as "Ã©", "°" as "Â°"). Only a quick filter:
+# fix_mojibake changes nothing unless the text turns back into valid UTF-8 ("pâté" stays "pâté").
+_MOJIBAKE_SIGNS = ("\u00c3", "\u00c2", "\u00e2")
+
+
+def fix_mojibake(text: str) -> str:
+    """Repair UTF-8 that a radio stream sent as Latin-1 or Windows-1252 ("CafÃ©" becomes "Café").
+
+    Reported for internet radio on an H150 by a listening-log app (not in our own recording). Only text
+    with such signs is touched, and only when it turns back into valid UTF-8; anything else stays as it is
+    ("São Paulo" cannot be decoded that way, so it is left alone).
+    """
+    for _ in range(2):  # twice: some streams encode the text twice
+        if not any(sign in text for sign in _MOJIBAKE_SIGNS):
+            break
+        for codec in ("cp1252", "latin-1"):
+            try:
+                fixed = text.encode(codec).decode("utf-8")
+            except UnicodeError:
+                continue
+            break
+        else:
+            break
+        text = fixed
+    return text
+
+
 def _is_dsd(codec: str) -> bool:
     return "dsd" in codec or "dsf" in codec or "dff" in codec
 
@@ -284,19 +311,26 @@ class PlayerData:
             or {}
         )
 
+    def _radio_text(self, value: Any) -> str | None:
+        """A text field: radio text with broken accents repaired (see fix_mojibake), other services as sent."""
+        if not isinstance(value, str) or not value:
+            return None
+        return fix_mojibake(value) if self.is_radio else value
+
     @property
     def title(self) -> str | None:
         if self.has_placeholder_title:
             return self.known_title  # None until the real title is known: better than the placeholder
-        return _dig(self.raw, "trackRoles", "title") or _dig(self.raw, "mediaRoles", "title") or None
+        title = _dig(self.raw, "trackRoles", "title") or _dig(self.raw, "mediaRoles", "title") or None
+        return self._radio_text(title)
 
     @property
     def artist(self) -> str | None:
-        return self._meta.get("artist") or None
+        return self._radio_text(self._meta.get("artist") or None)
 
     @property
     def album(self) -> str | None:
-        return self._meta.get("album") or None
+        return self._radio_text(self._meta.get("album") or None)
 
     @property
     def service(self) -> str | None:
@@ -354,6 +388,25 @@ class PlayerData:
         return bool(self._meta.get("radioStation"))
 
     @property
+    def is_podcast(self) -> bool:
+        """A podcast episode: airable's podcasts (an H150 reports the episode with a placeholder title) or a
+        Spotify episode (``spotify:episode:``, reported by a listening-log app; not in our own recording)."""
+        names = f"{self._meta.get('serviceID') or ''} {self._meta.get('serviceName') or ''}".casefold()
+        track_id = self._meta.get("trackId")
+        return (
+            self.has_placeholder_title
+            or "podcast" in names
+            or (isinstance(track_id, str) and track_id.startswith("spotify:episode:"))
+        )
+
+    @property
+    def content_type(self) -> str:
+        """What plays: "podcast", "radio" or "music" (a podcast is never counted as radio)."""
+        if self.is_podcast:
+            return "podcast"
+        return "radio" if self.is_radio else "music"
+
+    @property
     def station(self) -> str | None:
         """Name of the radio station; None when something else plays."""
         return (self.container_title or self.known_station) if self.is_radio else None
@@ -366,7 +419,7 @@ class PlayerData:
         on from a NAS track to a station: the first report had only the station name as its title).
         """
         name = _dig(self.raw, "mediaRoles", "title")
-        return name if isinstance(name, str) and name else None
+        return self._radio_text(name) if isinstance(name, str) and name else None
 
     @property
     def image_url(self) -> str | None:

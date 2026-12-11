@@ -11,7 +11,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 import pytest
 
-from custom_components.hegel_connect.api import PlayerData
+from custom_components.hegel_connect.api import PlayerData, fix_mojibake
 from custom_components.hegel_connect.metadata import (
     is_non_track,
     is_technical_marker,
@@ -284,3 +284,74 @@ def test_player_data_inside_play_logic_data_is_read() -> None:
     assert state.apply_event("player:player/data", {"playLogicData": {"state": "playing"}})
     assert state.player.state == "playing"
     assert not state.apply_event("some:other/path", {"x": 1})  # not followed
+
+
+# ------------------------------------------------------------------ 0.9: broken accents and what plays
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("CafÃ© del Mar", "Café del Mar"),  # UTF-8 read as Latin-1
+        ("10 \u00e2\u201a\u00ac", "10 \u20ac"),  # the euro sign, read as Windows-1252
+        ("CafÃ\u0083Â©", "Café"),  # encoded twice
+        ("São Paulo", "São Paulo"),  # correct text stays
+        ("p\u00e2t\u00e9", "p\u00e2t\u00e9"),  # also with a sign in it
+        ("Ã bientôt", "Ã bientôt"),  # a sign, but no valid UTF-8 behind it
+        ("Toto - Pamela", "Toto - Pamela"),
+        ("☃ Snow", "☃ Snow"),  # not Latin-1 at all
+    ],
+)
+def test_fix_mojibake(text: str, expected: str) -> None:
+    assert fix_mojibake(text) == expected
+
+
+def _broken_radio(title: str, meta: dict[str, Any] | None = None, station: str = "CafÃ© FM") -> PlayerData:
+    meta = {"radioStation": True, **(meta or {})}
+    return PlayerData(
+        {"mediaRoles": {"title": station}, "trackRoles": {"title": title, "mediaData": {"metaData": meta}}}
+    )
+
+
+def test_radio_texts_are_repaired() -> None:
+    player = _broken_radio("RosÃ© - Song", {"artist": "BjÃ¶rk", "album": "DÃ©but"})
+    assert player.title == "Rosé - Song"
+    assert player.artist == "Björk"
+    assert player.album == "Début"
+    assert player.station == "Café FM"
+
+
+def test_other_services_are_left_alone() -> None:
+    player = PlayerData({"trackRoles": {"title": "CafÃ©", "mediaData": {"metaData": {"artist": "BjÃ¶rk"}}}})
+    assert player.title == "CafÃ©"
+    assert player.artist == "BjÃ¶rk"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ({"trackRoles": {"title": "Song", "mediaData": {"metaData": {"serviceID": "spotify"}}}}, "music"),
+        ({"trackRoles": {"title": "Song", "mediaData": {"metaData": {"radioStation": True}}}}, "radio"),
+        ({"trackRoles": {"title": "Ep", "mediaData": {"metaData": {"serviceID": "airablePodcasts"}}}}, "podcast"),
+        ({"trackRoles": {"title": "Ep", "mediaData": {"metaData": {"serviceName": "airable Podcasts"}}}}, "podcast"),
+        ({"trackRoles": {"title": "Title Placeholder Episode ID: 1"}}, "podcast"),
+        (
+            {"trackRoles": {"title": "Ep", "mediaData": {"metaData": {"trackId": "spotify:episode:" + "a" * 22}}}},
+            "podcast",
+        ),
+        # A podcast is never counted as radio, even when the stream says it is a station.
+        (
+            {
+                "trackRoles": {
+                    "title": "Ep",
+                    "mediaData": {"metaData": {"radioStation": True, "serviceID": "airablePodcasts"}},
+                }
+            },
+            "podcast",
+        ),
+        ({"trackRoles": {"title": "Song", "mediaData": {"metaData": {"trackId": 12}}}}, "music"),
+        ({}, "music"),
+    ],
+)
+def test_content_type(raw: dict[str, Any], expected: str) -> None:
+    assert PlayerData(raw).content_type == expected
