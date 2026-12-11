@@ -646,6 +646,25 @@ async def test_the_buttons_of_an_event_entity(hass: HomeAssistant) -> None:
     assert calls["volume_set"] == calls["turn_off"] == []
 
 
+@pytest.mark.parametrize("knob", [KNOB, "event.remote"])
+async def test_the_knob_does_not_repeat_its_last_action_after_a_restart(hass: HomeAssistant, knob: str) -> None:
+    """A restart or reload brings the entity back with its last action: that must not switch the amplifier."""
+    _amp(hass, "playing", "Network")
+    hass.states.async_set(knob, "unavailable")
+    calls = await _blueprint(hass, "rotary_knob", knob=knob)
+    if knob.startswith("event."):
+        hass.states.async_set(knob, dt_util.utcnow().isoformat(), {"event_type": "hold"})
+    else:
+        hass.states.async_set(knob, "hold")
+    await hass.async_block_till_done()
+    assert calls["turn_off"] == calls["turn_on"] == []
+    if not knob.startswith("event."):
+        hass.states.async_set(knob, "")  # Zigbee2MQTT empties the action sensor
+        await hass.async_block_till_done()
+    await _turn(hass, "hold", knob)  # a real press afterwards still works
+    assert len(calls["turn_off"]) == 1
+
+
 async def test_a_long_press_switches_on_or_to_standby(hass: HomeAssistant) -> None:
     _amp(hass, "off", "Network")
     calls = await _blueprint(hass, "rotary_knob", knob=KNOB)
@@ -750,6 +769,16 @@ async def test_coming_home_starts_the_radio(hass: HomeAssistant) -> None:
 async def test_coming_home_leaves_an_amplifier_that_is_not_in_standby(hass: HomeAssistant, state: str) -> None:
     hass.states.async_set("zone.home", "0")
     _amp(hass, state, "Optical 1")
+    calls = await _blueprint(hass, "standby_when_idle", **WELCOME)
+    hass.states.async_set("zone.home", "1")
+    await hass.async_block_till_done()
+    assert calls["turn_on"] == calls["select_option"] == []
+
+
+async def test_coming_home_after_a_restart_does_nothing(hass: HomeAssistant) -> None:
+    """zone.home that comes back after a restart (from unknown) is nobody coming home."""
+    hass.states.async_set("zone.home", "unknown")
+    _amp(hass, "off", "Optical 1")
     calls = await _blueprint(hass, "standby_when_idle", **WELCOME)
     hass.states.async_set("zone.home", "1")
     await hass.async_block_till_done()

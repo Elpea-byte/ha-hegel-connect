@@ -90,8 +90,10 @@ mode: queued
 max: 20
 
 triggers:
+  # Not after a restart or a reload: the entity then comes back with its last action, which must not run again.
   - trigger: state
     entity_id: !input knob
+    not_from: [unavailable, unknown]
     not_to: [unavailable, unknown]
 
 variables:

@@ -129,6 +129,9 @@ actions:
       - conditions:
           - condition: trigger
             id: home
+          # From nobody home to someone home; not when zone.home comes back after a restart.
+          - condition: template
+            value_template: "{{ trigger.from_state is not none and trigger.from_state.state | int(-1) == 0 }}"
           - condition: template
             value_template: >-
               {{ (welcome_station | string | trim) != '' and (favorite_select | string | trim) != ''
