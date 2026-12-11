@@ -1,0 +1,89 @@
+blueprint:
+  name: Hegel Connect – switch the smart plug off after standby
+  description: >-
+    For an amplifier on a smart plug: switches the plug off when the amplifier
+    has been in standby for a while, but only within the hours you choose (for
+    example at night). The wait matters: the amplifier installs firmware updates
+    by itself when it goes to standby, and Hegel warns never to cut the power
+    during an update. Keep the wait long enough for that (an hour by default).
+    If the amplifier restarts or loses the network in the meantime (as it does
+    while it updates), the wait starts again. To switch the amplifier on again
+    when the plug turns on, use the blueprint "switch on when the smart plug
+    turns on".
+  domain: automation
+  homeassistant:
+    min_version: 2025.4.0
+  source_url: https://github.com/Elpea-byte/ha-hegel-connect/blob/main/blueprints/automation/hegel_connect/plug_off_after_standby.yaml
+  input:
+    amplifier:
+      name: Amplifier
+      selector:
+        entity:
+          filter:
+            integration: hegel_connect
+            domain: media_player
+    plug:
+      name: Smart plug
+      description: The switch that powers the amplifier.
+      selector:
+        entity:
+          filter:
+            domain: switch
+    off_after:
+      name: Standby for
+      description: >-
+        Minutes the amplifier must be in standby, without a break, before the plug
+        goes off. At least 30, to leave room for a firmware update.
+      default: 60
+      selector:
+        number:
+          min: 30
+          max: 480
+          step: 5
+          unit_of_measurement: min
+    off_from:
+      name: From
+      description: Only switch the plug off after this time.
+      default: "23:00:00"
+      selector:
+        time:
+    off_until:
+      name: Until
+      description: Only switch the plug off before this time (it may be on the next day).
+      default: "06:00:00"
+      selector:
+        time:
+
+mode: single
+
+triggers:
+  - trigger: state
+    entity_id: !input amplifier
+    to: "off"
+    for:
+      minutes: !input off_after
+  # The amplifier went to standby before the start of the window: check again when the window opens.
+  - trigger: time
+    at: !input off_from
+
+variables:
+  amplifier: !input amplifier
+  off_after: !input off_after
+
+conditions:
+  - condition: time
+    after: !input off_from
+    before: !input off_until
+  - condition: state
+    entity_id: !input plug
+    state: "on"
+  # Standby ("off") without a break for the whole wait. Unavailable (a restart, an update, no network) is no standby.
+  - condition: template
+    value_template: >-
+      {{ is_state(amplifier, 'off')
+         and (now() - states[amplifier].last_changed).total_seconds() >= (off_after | int(60)) * 60 }}
+
+actions:
+  - action: switch.turn_off
+    target:
+      entity_id: !input plug

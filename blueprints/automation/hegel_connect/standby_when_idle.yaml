@@ -5,7 +5,9 @@ blueprint:
     while without playing, and (optionally) when everybody has left home.
     It never switches off while another input is in use (for example the TV on
     an analog input), because the amplifier cannot tell whether that input plays.
-    Works with renamed inputs too.
+    Works with renamed inputs too. Optionally, it starts one of your radio
+    favorites when the first person comes home within the hours you choose, if
+    the amplifier is in standby.
   domain: automation
   homeassistant:
     min_version: 2025.4.0
@@ -34,6 +36,45 @@ blueprint:
       default: false
       selector:
         boolean:
+    welcome_station:
+      name: Radio when someone comes home
+      description: >-
+        Name of a radio favorite exactly as in the Hegel Control app (and in the
+        options of the select), started when the first person comes home (uses
+        zone.home) and the amplifier is in standby. Leave empty for none.
+      default: ""
+      selector:
+        text:
+    favorite_select:
+      name: Radio favorite select
+      description: The amplifier's "Radio favorite" select (select.<name>_radio_favorite), for the radio above.
+      default: ""
+      selector:
+        entity:
+          filter:
+            integration: hegel_connect
+            domain: select
+    welcome_from:
+      name: Radio from
+      description: Only start the radio after this time.
+      default: "07:00:00"
+      selector:
+        time:
+    welcome_until:
+      name: Radio until
+      description: Only start the radio before this time.
+      default: "22:00:00"
+      selector:
+        time:
+    welcome_volume:
+      name: Radio volume
+      description: Volume to start the radio at (0–100); 0 leaves the volume alone. The maximum volume still applies.
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
 
 mode: single
 
@@ -51,20 +92,75 @@ triggers:
     below: 1
     for: {minutes: 5}
     id: away
+  - trigger: numeric_state
+    entity_id: zone.home
+    above: 0
+    id: home
 
 variables:
   amplifier: !input amplifier
   when_away: !input when_away
-
-conditions:
-  # The media player is only "idle" or "paused" on the network input; on every other input it is "on".
-  # So the state alone tells that nothing plays on the network input, whatever the input is called.
-  - condition: template
-    value_template: >-
-      {{ (when_away and states(amplifier) not in ['off', 'unavailable', 'unknown']) if trigger.id == 'away'
-         else states(amplifier) in ['idle', 'paused'] }}
+  welcome_station: !input welcome_station
+  favorite_select: !input favorite_select
+  welcome_volume: !input welcome_volume
 
 actions:
-  - action: media_player.turn_off
-    target:
-      entity_id: !input amplifier
+  - choose:
+      # The media player is only "idle" or "paused" on the network input; on every other input it is "on".
+      # So the state alone tells that nothing plays on the network input, whatever the input is called.
+      - conditions:
+          - condition: trigger
+            id: idle
+          - condition: template
+            value_template: "{{ states(amplifier) in ['idle', 'paused'] }}"
+        sequence:
+          - action: media_player.turn_off
+            target:
+              entity_id: !input amplifier
+      - conditions:
+          - condition: trigger
+            id: away
+          - condition: template
+            value_template: "{{ when_away and states(amplifier) not in ['off', 'unavailable', 'unknown'] }}"
+        sequence:
+          - action: media_player.turn_off
+            target:
+              entity_id: !input amplifier
+      - conditions:
+          - condition: trigger
+            id: home
+          - condition: template
+            value_template: >-
+              {{ (welcome_station | string | trim) != '' and (favorite_select | string | trim) != ''
+                 and is_state(amplifier, 'off') }}
+          - condition: time
+            after: !input welcome_from
+            before: !input welcome_until
+        sequence:
+          - action: media_player.turn_on
+            target:
+              entity_id: !input amplifier
+          - wait_template: "{{ states(amplifier) not in ['off', 'unavailable', 'unknown'] }}"
+            timeout: {seconds: 30}
+            continue_on_timeout: false
+          - action: media_player.select_source
+            target:
+              entity_id: !input amplifier
+            data:
+              # The amplifier's own name: accepted even when the input has your own name in the options.
+              source: Network
+          - if:
+              - condition: template
+                value_template: "{{ (welcome_volume | int(0)) > 0 }}"
+            then:
+              - action: media_player.volume_set
+                continue_on_error: true  # the network input could be set to fixed volume
+                target:
+                  entity_id: !input amplifier
+                data:
+                  volume_level: "{{ (welcome_volume | int(0)) / 100 }}"
+          - action: select.select_option
+            target:
+              entity_id: "{{ favorite_select }}"
+            data:
+              option: "{{ welcome_station | trim }}"

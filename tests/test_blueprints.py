@@ -15,6 +15,7 @@ from homeassistant.components.blueprint.schemas import BLUEPRINT_SCHEMA
 from homeassistant.components.script.config import async_validate_config_item as async_validate_script
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
 from homeassistant.util.yaml import load_yaml_dict
 import pytest
 from pytest_homeassistant_custom_component.common import async_fire_time_changed, async_mock_service
@@ -25,7 +26,7 @@ SCRIPT_DIR = ROOT / "blueprints" / "script" / "hegel_connect"
 FILES = sorted(DIR.glob("*.yaml")) + sorted(SCRIPT_DIR.glob("*.yaml"))
 REPO_BLOB = "https://github.com/Elpea-byte/ha-hegel-connect/blob/main/blueprints/"
 # Inputs that pick an entity of another integration (the plug, the TV, Cast, text-to-speech).
-OTHER_ENTITIES = {"plug", "tv", "cast_player", "tts_engine", "todo_list"}
+OTHER_ENTITIES = {"plug", "tv", "cast_player", "tts_engine", "todo_list", "knob", "power_sensor"}
 
 
 def _domain(path: Path) -> str:
@@ -68,6 +69,24 @@ SAMPLE_INPUTS = {
     "max_seconds": 60,
     "language": "nl",
     "todo_list": "todo.heard_on_the_radio",
+    "off_after": 60,
+    "off_from": "23:00:00",
+    "off_until": "06:00:00",
+    "knob": "sensor.knob_action",
+    "turn_up": "rotate_right",
+    "turn_down": "rotate_left",
+    "click": "single",
+    "double_click": "double",
+    "long_press": "hold",
+    "step": 1,
+    "long_press_does": "power",
+    "power_sensor": "sensor.turntable_power",
+    "threshold": 5,
+    "standby_after": 10,
+    "welcome_station": "Radio 10",
+    "welcome_from": "07:00:00",
+    "welcome_until": "22:00:00",
+    "welcome_volume": 20,
 }
 
 
@@ -80,7 +99,10 @@ def test_the_blueprints_are_there() -> None:
         "automation/follow_the_tv",
         "automation/night_volume_limit",
         "automation/now_playing",
+        "automation/player_on_power",
+        "automation/plug_off_after_standby",
         "automation/radio_at_time",
+        "automation/rotary_knob",
         "automation/smart_plug_reconnect",
         "automation/standby_when_idle",
         "automation/switch_on_from_the_mains",
@@ -492,3 +514,268 @@ async def test_save_track_keeps_the_spotify_link(hass: HomeAssistant) -> None:
 )
 async def test_save_track_saves_nothing_without_a_track(hass: HomeAssistant, state: str, attributes: dict) -> None:
     assert await _save_track(hass, state, **attributes) == []
+
+
+# ------------------------------------------------------------------ the 0.9 blueprints
+
+
+async def _blueprint(hass: HomeAssistant, name: str, **inputs) -> dict[str, list]:
+    """Set up an automation from one of the blueprints with the amplifier's actions recorded.
+
+    Switching on puts the amplifier "on" at once, so the blueprints do not wait.
+    """
+    names = ("turn_off", "select_source", "volume_set", "media_play_pause", "media_next_track")
+    calls = {name: async_mock_service(hass, "media_player", name) for name in names}
+    calls["switch_off"] = async_mock_service(hass, "switch", "turn_off")
+    calls["select_option"] = async_mock_service(hass, "select", "select_option")
+    calls["turn_on"] = []
+
+    async def turn_on(call) -> None:
+        calls["turn_on"].append(call)
+        _amp(hass, "on", hass.states.get(AMP).attributes.get("source", "Network"))
+
+    hass.services.async_register("media_player", "turn_on", turn_on)
+    await hass.async_add_executor_job(_install, hass, "automation", f"{name}.yaml")
+    config = {
+        "automation": {
+            "alias": name,
+            "use_blueprint": {"path": f"hegel_connect/{name}.yaml", "input": {"amplifier": AMP, **inputs}},
+        }
+    }
+    assert await async_setup_component(hass, "automation", config)
+    await hass.async_block_till_done()
+    return calls
+
+
+async def _later(hass: HomeAssistant, freezer, **delta: float) -> None:
+    freezer.tick(timedelta(**delta))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+
+ALWAYS = {"off_from": "00:00:00", "off_until": "23:59:59"}
+PLUG = "switch.audio_plug"
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])  # the daily time trigger of the window
+async def test_plug_off_after_a_long_standby(hass: HomeAssistant, freezer) -> None:
+    _amp(hass, "on", "Network")
+    hass.states.async_set(PLUG, "on")
+    calls = await _blueprint(hass, "plug_off_after_standby", plug=PLUG, off_after=60, **ALWAYS)
+    _amp(hass, "off", "Network")
+    await _later(hass, freezer, minutes=59)
+    assert calls["switch_off"] == []
+    await _later(hass, freezer, minutes=2)
+    assert [c.data["entity_id"] for c in calls["switch_off"]] == [[PLUG]]
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])  # the daily time trigger of the window
+async def test_plug_off_waits_again_after_a_restart(hass: HomeAssistant, freezer) -> None:
+    """A firmware update restarts the amplifier: unavailable in between, so the hour starts again."""
+    _amp(hass, "off", "Network")
+    hass.states.async_set(PLUG, "on")
+    calls = await _blueprint(hass, "plug_off_after_standby", plug=PLUG, off_after=60, **ALWAYS)
+    await _later(hass, freezer, minutes=30)
+    hass.states.async_set(AMP, "unavailable")
+    await _later(hass, freezer, minutes=5)
+    _amp(hass, "off", "Network")
+    await _later(hass, freezer, minutes=40)
+    assert calls["switch_off"] == []  # 75 minutes since standby, but only 40 since the restart
+    await _later(hass, freezer, minutes=21)
+    assert len(calls["switch_off"]) == 1
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])  # the daily time trigger of the window
+async def test_plug_off_only_in_its_hours(hass: HomeAssistant, freezer) -> None:
+    now = dt_util.now()
+    hours = {
+        "off_from": (now + timedelta(hours=1)).strftime("%H:%M:00"),
+        "off_until": (now + timedelta(hours=3)).strftime("%H:%M:00"),
+    }
+    _amp(hass, "on", "Network")
+    hass.states.async_set(PLUG, "on")
+    calls = await _blueprint(hass, "plug_off_after_standby", plug=PLUG, off_after=30, **hours)
+    _amp(hass, "off", "Network")
+    await _later(hass, freezer, minutes=31)
+    assert calls["switch_off"] == []
+    await _later(hass, freezer, minutes=30)  # the window opens: still in standby, so now
+    assert len(calls["switch_off"]) == 1
+
+
+KNOB = "sensor.knob_action"
+
+
+async def _turn(hass: HomeAssistant, action: str, entity: str = KNOB) -> None:
+    if entity.startswith("event."):
+        hass.states.async_set(entity, dt_util.utcnow().isoformat(), {"event_type": action})
+    else:
+        hass.states.async_set(entity, action)
+        await hass.async_block_till_done()
+        hass.states.async_set(entity, "")  # Zigbee2MQTT empties the action sensor after each action
+    await hass.async_block_till_done()
+
+
+async def test_the_knob_sets_the_volume_in_steps(hass: HomeAssistant) -> None:
+    _amp(hass, "playing", "Network")
+    calls = await _blueprint(hass, "rotary_knob", knob=KNOB, step=2)
+    await _turn(hass, "rotate_right")
+    assert [c.data["volume_level"] for c in calls["volume_set"]] == [0.32]
+    await _turn(hass, "volume_down")  # the second default name
+    assert [c.data["volume_level"] for c in calls["volume_set"]] == [0.32, 0.28]
+
+
+async def test_the_knob_leaves_a_fixed_volume_and_a_switched_off_amplifier_alone(hass: HomeAssistant) -> None:
+    _amp(hass, "on", "Optical 1", fixed_volume=True)
+    calls = await _blueprint(hass, "rotary_knob", knob=KNOB)
+    await _turn(hass, "rotate_right")
+    _amp(hass, "off", "Network")
+    await _turn(hass, "rotate_right")
+    await _turn(hass, "single")
+    assert calls["volume_set"] == []
+    assert calls["media_play_pause"] == []
+
+
+async def test_the_buttons_of_an_event_entity(hass: HomeAssistant) -> None:
+    _amp(hass, "playing", "Network")
+    calls = await _blueprint(hass, "rotary_knob", knob="event.remote", click="short_release", double_click="double")
+    await _turn(hass, "short_release", "event.remote")
+    await _turn(hass, "double", "event.remote")
+    await _turn(hass, "something_else", "event.remote")
+    assert len(calls["media_play_pause"]) == 1
+    assert len(calls["media_next_track"]) == 1
+    assert calls["volume_set"] == calls["turn_off"] == []
+
+
+async def test_a_long_press_switches_on_or_to_standby(hass: HomeAssistant) -> None:
+    _amp(hass, "off", "Network")
+    calls = await _blueprint(hass, "rotary_knob", knob=KNOB)
+    await _turn(hass, "hold")
+    assert len(calls["turn_on"]) == 1
+    await _turn(hass, "hold")  # now on
+    assert len(calls["turn_off"]) == 1
+
+
+async def test_a_long_press_goes_to_an_input(hass: HomeAssistant) -> None:
+    _amp(hass, "off", "Network")
+    calls = await _blueprint(hass, "rotary_knob", knob=KNOB, long_press_does="input", source=" Analog 1 ")
+    await _turn(hass, "hold")
+    assert len(calls["turn_on"]) == 1
+    assert [c.data["source"] for c in calls["select_source"]] == ["Analog 1"]
+
+
+async def test_an_emptied_action_name_is_not_used(hass: HomeAssistant) -> None:
+    _amp(hass, "playing", "Network")
+    calls = await _blueprint(hass, "rotary_knob", knob=KNOB, click="", double_click=" ")
+    await _turn(hass, "single")
+    await _turn(hass, "double")
+    assert calls["media_play_pause"] == calls["media_next_track"] == []
+
+
+POWER = "sensor.turntable_power"
+
+
+async def test_the_player_switches_the_amplifier_on_to_its_input(hass: HomeAssistant, freezer) -> None:
+    _amp(hass, "off", "Network")
+    hass.states.async_set(POWER, "0.4")
+    calls = await _blueprint(hass, "player_on_power", power_sensor=POWER, source="Analog 1", volume=25)
+    hass.states.async_set(POWER, "12.5")
+    await _later(hass, freezer, seconds=1)
+    assert calls["turn_on"] == []  # not on a short peak
+    await _later(hass, freezer, seconds=3)
+    assert len(calls["turn_on"]) == 1
+    assert [c.data["source"] for c in calls["select_source"]] == ["Analog 1"]
+    assert [c.data["volume_level"] for c in calls["volume_set"]] == [0.25]
+
+
+async def test_the_player_off_puts_the_amplifier_in_standby_only_on_its_input(hass: HomeAssistant, freezer) -> None:
+    _amp(hass, "on", "Analog 1")
+    hass.states.async_set(POWER, "12")
+    calls = await _blueprint(hass, "player_on_power", power_sensor=POWER, source="analog 1", standby_after=10)
+    hass.states.async_set(POWER, "0.3")
+    await _later(hass, freezer, minutes=11)
+    assert len(calls["turn_off"]) == 1
+    # Something else started on the network input: the player going off leaves it playing.
+    _amp(hass, "playing", "Network")
+    hass.states.async_set(POWER, "12")
+    await _later(hass, freezer, seconds=5)
+    _amp(hass, "playing", "Network")
+    hass.states.async_set(POWER, "0.3")
+    await _later(hass, freezer, minutes=11)
+    assert len(calls["turn_off"]) == 1
+
+
+async def test_standby_when_idle_still_does_what_it_did(hass: HomeAssistant, freezer) -> None:
+    hass.states.async_set("zone.home", "1")
+    _amp(hass, "playing", "Network")
+    calls = await _blueprint(hass, "standby_when_idle", idle_minutes=30, when_away=True)
+    _amp(hass, "idle", "Network")
+    await _later(hass, freezer, minutes=31)
+    assert len(calls["turn_off"]) == 1
+    _amp(hass, "on", "Optical 1")
+    hass.states.async_set("zone.home", "0")
+    await _later(hass, freezer, minutes=6)
+    assert len(calls["turn_off"]) == 2
+    hass.states.async_set("zone.home", "1")  # no radio chosen: coming home does nothing
+    await hass.async_block_till_done()
+    assert calls["turn_on"] == []
+
+
+WELCOME = {
+    "welcome_station": "Radio 10",
+    "favorite_select": "select.hegel_h150_radio_favorite",
+    "welcome_from": "00:00:00",
+    "welcome_until": "23:59:59",
+    "welcome_volume": 18,
+}
+
+
+async def test_coming_home_starts_the_radio(hass: HomeAssistant) -> None:
+    hass.states.async_set("zone.home", "0")
+    _amp(hass, "off", "Optical 1")
+    calls = await _blueprint(hass, "standby_when_idle", **WELCOME)
+    hass.states.async_set("zone.home", "1")
+    await hass.async_block_till_done()
+    assert len(calls["turn_on"]) == 1
+    assert [c.data["source"] for c in calls["select_source"]] == ["Network"]
+    assert [c.data["volume_level"] for c in calls["volume_set"]] == [0.18]
+    assert [(c.data["entity_id"], c.data["option"]) for c in calls["select_option"]] == [
+        (["select.hegel_h150_radio_favorite"], "Radio 10")
+    ]
+    hass.states.async_set("zone.home", "2")  # a second person: nothing more
+    await hass.async_block_till_done()
+    assert len(calls["turn_on"]) == 1
+
+
+@pytest.mark.parametrize("state", ["on", "playing", "unavailable"])
+async def test_coming_home_leaves_an_amplifier_that_is_not_in_standby(hass: HomeAssistant, state: str) -> None:
+    hass.states.async_set("zone.home", "0")
+    _amp(hass, state, "Optical 1")
+    calls = await _blueprint(hass, "standby_when_idle", **WELCOME)
+    hass.states.async_set("zone.home", "1")
+    await hass.async_block_till_done()
+    assert calls["turn_on"] == calls["select_option"] == []
+
+
+async def test_coming_home_outside_the_hours_does_nothing(hass: HomeAssistant) -> None:
+    now = dt_util.now()
+    hours = {
+        "welcome_from": (now + timedelta(hours=3)).strftime("%H:00:00"),
+        "welcome_until": (now + timedelta(hours=4)).strftime("%H:00:00"),
+    }
+    hass.states.async_set("zone.home", "0")
+    _amp(hass, "off", "Network")
+    calls = await _blueprint(hass, "standby_when_idle", **{**WELCOME, **hours})
+    hass.states.async_set("zone.home", "1")
+    await hass.async_block_till_done()
+    assert calls["turn_on"] == []
+
+
+async def test_standby_when_idle_with_only_the_amplifier_is_valid(hass: HomeAssistant) -> None:
+    """Existing automations fill in none of the new inputs: their defaults must validate."""
+    path = DIR / "standby_when_idle.yaml"
+    config = BlueprintInputs(
+        _load(path), {"use_blueprint": {"path": path.name, "input": {"amplifier": AMP}}}
+    ).async_substitute()
+    validated = await async_validate_config_item(hass, "test", {"id": "test", "alias": "test", **config})
+    assert validated is not None
+    assert validated.validation_status == "ok", validated.validation_error

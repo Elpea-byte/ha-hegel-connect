@@ -1,0 +1,188 @@
+blueprint:
+  name: Hegel Connect – rotary knob or buttons
+  description: >-
+    Control the amplifier with a rotary knob or a remote with buttons: turn for
+    volume, click for play/pause, double click for the next track, long press for
+    standby or an input. Pick the entity that reports what the knob does: an
+    event entity (Zigbee2MQTT 2.0, Hue, many others) or an "action" sensor, and
+    fill in the action names your knob sends (they are shown in the entity's
+    history; the defaults are those of many Zigbee knobs in Zigbee2MQTT). Several
+    names for one action are separated by commas. Leave a name empty to not use
+    it. The maximum volume always applies; on an input with fixed volume, turning
+    does nothing.
+  domain: automation
+  homeassistant:
+    min_version: 2025.4.0
+  source_url: https://github.com/Elpea-byte/ha-hegel-connect/blob/main/blueprints/automation/hegel_connect/rotary_knob.yaml
+  input:
+    knob:
+      name: Knob or remote
+      description: The event entity or "action" sensor of the knob or remote.
+      selector:
+        entity:
+          filter:
+            - domain: event
+            - domain: sensor
+    amplifier:
+      name: Amplifier
+      selector:
+        entity:
+          filter:
+            integration: hegel_connect
+            domain: media_player
+    turn_up:
+      name: Volume up
+      description: Action names for turning right (one step up each).
+      default: rotate_right, volume_up
+      selector:
+        text:
+    turn_down:
+      name: Volume down
+      description: Action names for turning left (one step down each).
+      default: rotate_left, volume_down
+      selector:
+        text:
+    click:
+      name: Play or pause
+      default: single, toggle
+      selector:
+        text:
+    double_click:
+      name: Next track
+      default: double
+      selector:
+        text:
+    long_press:
+      name: Long press
+      default: hold
+      selector:
+        text:
+    step:
+      name: Volume step
+      description: Volume steps (of 100) per action of turning.
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 5
+          step: 1
+    long_press_does:
+      name: Long press does
+      default: power
+      selector:
+        select:
+          options:
+            - label: Switch on, or to standby
+              value: power
+            - label: Switch on and go to an input
+              value: input
+    source:
+      name: Input for a long press
+      description: >-
+        The amplifier's own name of the input (for example "Network" or "Analog 1"),
+        when a long press goes to an input. A name you gave the input works too.
+      default: Network
+      selector:
+        text:
+
+# A knob sends many actions in a row while it turns: each is handled in turn.
+mode: queued
+max: 20
+
+triggers:
+  - trigger: state
+    entity_id: !input knob
+    not_to: [unavailable, unknown]
+
+variables:
+  amplifier: !input amplifier
+  step: !input step
+  long_press_does: !input long_press_does
+  source: !input source
+  names_up: !input turn_up
+  names_down: !input turn_down
+  names_click: !input click
+  names_double: !input double_click
+  names_long: !input long_press
+  # An event entity reports the action in event_type (its state is the time); a sensor in its state.
+  pressed: >-
+    {{ (trigger.to_state.attributes.event_type if trigger.to_state.domain == 'event'
+        else trigger.to_state.state) | string | trim | lower }}
+  up: >-
+    {{ pressed in ((names_up or '') | string | lower).split(',')
+       | map('trim') | reject('eq', '') | list }}
+  down: >-
+    {{ pressed in ((names_down or '') | string | lower).split(',')
+       | map('trim') | reject('eq', '') | list }}
+  play_pause: >-
+    {{ pressed in ((names_click or '') | string | lower).split(',')
+       | map('trim') | reject('eq', '') | list }}
+  next_track: >-
+    {{ pressed in ((names_double or '') | string | lower).split(',')
+       | map('trim') | reject('eq', '') | list }}
+  long: >-
+    {{ pressed in ((names_long or '') | string | lower).split(',')
+       | map('trim') | reject('eq', '') | list }}
+  is_on: "{{ states(amplifier) not in ['off', 'unavailable', 'unknown'] }}"
+
+conditions:
+  - condition: template
+    value_template: "{{ pressed != '' and (up or down or play_pause or next_track or long) }}"
+
+actions:
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ (up or down) and is_on and not state_attr(amplifier, 'fixed_volume') }}"
+        sequence:
+          - action: media_player.volume_set
+            continue_on_error: true
+            target:
+              entity_id: !input amplifier
+            data:
+              volume_level: >-
+                {% set current = ((state_attr(amplifier, 'volume_level') or 0) * 100) | round(0) | int %}
+                {% set change = (step | int(1)) * (1 if up else -1) %}
+                {{ ([0, [100, current + change] | min] | max) / 100 }}
+      - conditions:
+          - condition: template
+            value_template: "{{ play_pause and is_on }}"
+        sequence:
+          - action: media_player.media_play_pause
+            continue_on_error: true  # an input without playback
+            target:
+              entity_id: !input amplifier
+      - conditions:
+          - condition: template
+            value_template: "{{ next_track and is_on }}"
+        sequence:
+          - action: media_player.media_next_track
+            continue_on_error: true  # a service without next (Spotify Connect, radio)
+            target:
+              entity_id: !input amplifier
+      - conditions:
+          - condition: template
+            value_template: "{{ long and long_press_does == 'power' }}"
+        sequence:
+          - action: "media_player.turn_{{ 'off' if is_on else 'on' }}"
+            target:
+              entity_id: !input amplifier
+      - conditions:
+          - condition: template
+            value_template: "{{ long and long_press_does == 'input' }}"
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ not is_on }}"
+            then:
+              - action: media_player.turn_on
+                target:
+                  entity_id: !input amplifier
+              - wait_template: "{{ states(amplifier) not in ['off', 'unavailable', 'unknown'] }}"
+                timeout: {seconds: 30}
+                continue_on_timeout: false
+          - action: media_player.select_source
+            target:
+              entity_id: !input amplifier
+            data:
+              source: "{{ source | trim }}"
