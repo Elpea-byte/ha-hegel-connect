@@ -283,8 +283,8 @@ class PlayerData:
     @property
     def slogan(self) -> str | None:
         """A radio station's slogan, as the amplifier reports it."""
-        value = self._meta.get("slogan")
-        return value.strip() if isinstance(value, str) and value.strip() else None
+        value = self._radio_text(self._meta.get("slogan"))  # repaired like the title it is compared with
+        return value.strip() if value and value.strip() else None
 
     @property
     def channels(self) -> int | None:

@@ -321,6 +321,12 @@ def test_radio_texts_are_repaired() -> None:
     assert player.station == "Café FM"
 
 
+def test_a_repaired_slogan_still_filters_a_repaired_title() -> None:
+    player = _broken_radio("Caf\u00c3\u00a9 hits", {"slogan": "Caf\u00c3\u00a9 hits"})
+    assert player.slogan == "Caf\u00e9 hits"
+    assert is_non_track(player.title or "", station=player.station, slogan=player.slogan)
+
+
 def test_other_services_are_left_alone() -> None:
     player = PlayerData({"trackRoles": {"title": "CafÃ©", "mediaData": {"metaData": {"artist": "BjÃ¶rk"}}}})
     assert player.title == "CafÃ©"
