@@ -14,6 +14,7 @@ from homeassistant.components.blueprint.models import Blueprint, BlueprintInputs
 from homeassistant.components.blueprint.schemas import BLUEPRINT_SCHEMA
 from homeassistant.components.script.config import async_validate_config_item as async_validate_script
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from homeassistant.util.yaml import load_yaml_dict
@@ -808,3 +809,60 @@ async def test_standby_when_idle_with_only_the_amplifier_is_valid(hass: HomeAssi
     validated = await async_validate_config_item(hass, "test", {"id": "test", "alias": "test", **config})
     assert validated is not None
     assert validated.validation_status == "ok", validated.validation_error
+
+
+# ------------------------------------------------------------------ lower maximum volume at night (0.9)
+
+
+async def _night(hass: HomeAssistant, **inputs) -> None:
+    await hass.async_add_executor_job(_install, hass, "automation", "night_volume_limit.yaml")
+    night = {"night_from": "00:00:00", "night_until": "23:59:59", "night_max": 30}  # always night
+    config = {
+        "automation": {
+            "alias": "night",
+            "use_blueprint": {"path": "hegel_connect/night_volume_limit.yaml", "input": night | inputs},
+        }
+    }
+    assert await async_setup_component(hass, "automation", config)
+    await hass.async_block_till_done()
+    await hass.services.async_call(
+        "automation", "trigger", {"entity_id": "automation.night", "skip_condition": False}, blocking=True
+    )
+    await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])  # the daily time triggers
+async def test_the_night_limit_finds_the_maximum_volume_itself(hass: HomeAssistant, fake_hegel, config_entry) -> None:
+    """Only the amplifier is picked: the blueprint sets the Maximum volume, not an enabled Start volume."""
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    registry = er.async_get(hass)
+    entries = er.async_entries_for_config_entry(registry, config_entry.entry_id)
+    maximum = next(e.entity_id for e in entries if e.translation_key == "max_volume")
+    start = next(e.entity_id for e in entries if e.translation_key == "start_volume")
+    registry.async_update_entity(start, disabled_by=None)
+    assert await hass.config_entries.async_reload(config_entry.entry_id)
+    await hass.async_block_till_done()
+    start_before = hass.states.get(start).state
+    # The difference the blueprint relies on: the maximum is a slider, the start volumes are boxes.
+    assert hass.states.get(maximum).attributes["mode"] == "slider"
+    assert hass.states.get(start).attributes["mode"] == "box"
+
+    await _night(hass, amplifier=AMP)
+    assert float(hass.states.get(maximum).state) == 30
+    assert hass.states.get(start).state == start_before
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])  # the daily time triggers
+async def test_the_night_limit_still_uses_a_picked_number(hass: HomeAssistant) -> None:
+    calls = async_mock_service(hass, "number", "set_value")
+    await _night(hass, max_volume="number.hegel_h150_maximum_volume")
+    assert [(c.data["entity_id"], c.data["value"]) for c in calls] == [(["number.hegel_h150_maximum_volume"], 30)]
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])  # the daily time triggers
+async def test_the_night_limit_without_an_amplifier_or_number_does_nothing(hass: HomeAssistant) -> None:
+    calls = async_mock_service(hass, "number", "set_value")
+    await _night(hass)
+    assert calls == []

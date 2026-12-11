@@ -9,12 +9,24 @@ blueprint:
     min_version: 2025.4.0
   source_url: https://github.com/Elpea-byte/ha-hegel-connect/blob/main/blueprints/automation/hegel_connect/night_volume_limit.yaml
   input:
-    max_volume:
-      name: Maximum volume entity
+    amplifier:
+      name: Amplifier
       description: >-
-        Pick the amplifier's "Maximum volume" number (number.<name>_maximum_volume),
-        not one of the "Start volume" numbers. The list shows every number of this
-        integration, so check the name.
+        The amplifier whose "Maximum volume" this sets; the blueprint finds that
+        number itself. Leave empty if you pick the number below instead.
+      default: ""
+      selector:
+        entity:
+          filter:
+            integration: hegel_connect
+            domain: media_player
+    max_volume:
+      name: Maximum volume entity (optional)
+      description: >-
+        Only needed without an amplifier above (automations made before 0.9 have
+        it): the amplifier's "Maximum volume" number, not one of the "Start
+        volume" numbers.
+      default: ""
       selector:
         entity:
           filter:
@@ -52,6 +64,13 @@ triggers:
     event: start
 
 variables:
+  amplifier: !input amplifier
+  picked: !input max_volume
+  # The amplifier's "Maximum volume" is a slider; the "Start volume" numbers are boxes. Works in every language.
+  max_volume: >-
+    {% if picked %}{{ picked }}{% elif amplifier and device_id(amplifier) %}{{
+      device_entities(device_id(amplifier)) | select('match', 'number\\.')
+      | select('is_state_attr', 'mode', 'slider') | first | default('') }}{% endif %}
   night_from: !input night_from
   night_until: !input night_until
   night_max: !input night_max
@@ -62,9 +81,13 @@ variables:
     {{ ((t >= night_from or t < night_until) if night_from > night_until
         else (night_from <= t < night_until)) | bool(false) }}
 
+conditions:
+  - condition: template
+    value_template: "{{ max_volume != '' }}"
+
 actions:
   - action: number.set_value
     target:
-      entity_id: !input max_volume
+      entity_id: "{{ max_volume }}"
     data:
       value: "{{ night_max if is_night else day_max }}"
