@@ -6,7 +6,7 @@
 
 ## What 1.0 means
 
-Version 1.0 is the point where Hegel Connect is stable and finished, at the quality of a Home Assistant core integration: entities, attributes and actions stay as they are (semantic versioning), the documentation is complete, the tests are thorough and the amplifier library is published on its own. Hegel Connect stays in the Home Assistant Marketplace (the HACS default list) at 1.0 and after. Since 1 December 2026 Home Assistant core no longer accepts new integrations: new ones go to the Marketplace, and core only takes in integrations the Home Assistant team picks and invites itself; you cannot apply ([announcement](https://contributors.home-assistant.io/blog/2026/12/01/new-integrations-go-to-the-marketplace/)). Core quality is still the bar, not core itself.
+Version 1.0 is the point where Hegel Connect is stable and finished, at the quality of a Home Assistant core integration: entities, attributes and actions stay as they are within 1.x (semantic versioning), the documentation is complete, the tests are thorough and the amplifier library is published on its own. That is no promise never to change them: when something clearly better comes along (new technology in Home Assistant or on the amplifier, or a much better way to do it), a breaking change is still possible, in a new major version (2.0), announced in advance with who it affects and what to do, and with a migration or a transition period where that can be done. Hegel Connect stays in the Home Assistant Marketplace (the HACS default list) at 1.0 and after. Since 1 December 2026 Home Assistant core no longer accepts new integrations: new ones go to the Marketplace, and core only takes in integrations the Home Assistant team picks and invites itself; you cannot apply ([announcement](https://contributors.home-assistant.io/blog/2026/12/01/new-integrations-go-to-the-marketplace/)). Core quality is still the bar, not core itself.
 
 The Home Assistant [integration quality scale](https://developers.home-assistant.io/docs/core/integration-quality-scale/) is the checklist. [`quality_scale.yaml`](../custom_components/hegel_connect/quality_scale.yaml) keeps an honest list of what is done and what is still open.
 
@@ -33,7 +33,7 @@ There is no fixed schedule. The plan follows what is actually done:
 | **0.6** | Released (2026-11-07) | Daily use | Done: see the [release](https://github.com/Elpea-byte/ha-hegel-connect/releases/tag/v0.6.0) and the [changelog](../CHANGELOG.md) |
 | **0.7** | Released (2026-11-26) | Features | Done: see the [release](https://github.com/Elpea-byte/ha-hegel-connect/releases/tag/v0.7.0) and the [changelog](../CHANGELOG.md) |
 | **0.8** | Planned | Core behaviour and coverage | The CI fails under 95% coverage; the `test-coverage` rule is done; *unavailable* works as announced |
-| **0.9** | Planned | Own library, announcements and the freeze | The library is on PyPI and used by the integration; no `todo` left in `quality_scale.yaml`; every change that could be breaking is made or dropped |
+| **0.9** | Planned | Own library, announcements and the freeze | The library is on PyPI and used by the integration; no `todo` left in `quality_scale.yaml`; every breaking change known today is made or dropped |
 | **1.0** | Planned | Stable | Every `quality_scale.yaml` rule done or exempt; coverage 95% or more; [REFERENCE.md](REFERENCE.md) frozen; every "not tested yet" in the [streaming services table](streaming-services.md) tested on an H150 or removed from the claims; no open bug report for six weeks |
 
 ### What is in each version
@@ -80,7 +80,7 @@ There is no fixed schedule. The plan follows what is actually done:
 - **Built:** four blueprints: *follow the TV* (amplifier on and to the TV input when the TV starts; back to standby only if it is still on that input), *switch on when the smart plug turns on* (wait for the network sensor, amplifier on, optional input and volume), and two script blueprints, *sleep timer* (lower the volume in steps, then standby, the volume put back) and *announcement, then back to what played* (the recipe in [announcements](announcements.md), waiting for the message instead of a fixed pause). Valid in the tests and run in a test Home Assistant; the sleep timer, switching on with the plug and the announcement were tried on an H150 (the announcement then needed a fix for play after a Cast message), *follow the TV* not yet.
 - **Checked on an H150:** the position right after a track change. A report from another integration says an H400 answers `playTime` with the previous track's counter just after a change (Spotify). Hegel Connect reads the position on each player update and not on a timer, so a stale value could stay until the next update. Tried on an H150 with a NAS album: four changes (three with *next*, one where the track ended by itself) each showed no position for a moment and then 0, never the old counter, so nothing was changed. Spotify was not tried. A debug line per track change and per play time read now shows what the amplifier answered, for a report of this.
 
-**0.9** (planned), own library, announcements and the freeze: a short list, so that 1.0 follows soon after. Every change that could be breaking comes here or not at all; after 0.9, entities, attributes and actions do not change before 1.0.
+**0.9** (planned), own library, announcements and the freeze: a short list, so that 1.0 follows soon after. The breaking changes known today come here, so that 1.0 starts clean; after 0.9, entities, attributes and actions do not change before 1.0.
 
 - **Open:** `api.py` becomes a separate Python package in its own repository, published on PyPI from GitHub Actions (trusted publishing), with its own tests; the integration requires it in `manifest.json`. The split is decided with the questions under *Home Assistant core* below.
 - **Open:** every rule in `quality_scale.yaml` is done or exempt.
@@ -112,7 +112,7 @@ There is no fixed schedule. The plan follows what is actually done:
   - *Listening time:* a Home Assistant automation that counts the seconds from the now-playing event to the next track, or to 5 seconds of pause, idle or off, worked as a listening log on an H150. Input for the `track_finished` research.
   - *Plug off after standby:* a home setup already switches the audio power strip off after silence and standby with its own logic. A reference for that blueprint.
 
-**1.0** (planned): entities, attributes and actions frozen, documentation final, release notes say what is stable.
+**1.0** (planned): entities, attributes and actions stable within 1.x (a breaking change after that only in a new major version, see *What 1.0 means*), documentation final, release notes say what is stable.
 
 1.0 does not wait for other people. It was tested on an H150 and confirmed by a user on an H200. The other models are listed in the supported-models table as soon as someone confirms them, and until then they stay "expected to work".
 
