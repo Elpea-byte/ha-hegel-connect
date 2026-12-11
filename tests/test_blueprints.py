@@ -1,4 +1,4 @@
-"""The blueprints in blueprints/ are valid Home Assistant blueprints and stay in step with the README."""
+"""The blueprints in blueprints/ are valid Home Assistant blueprints and stay in step with docs/blueprints.md."""
 
 from __future__ import annotations
 
