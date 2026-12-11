@@ -58,6 +58,9 @@ SAMPLE_INPUTS = {
     "notify_action": [],
     "only_quality": [],
     "skip_radio": False,
+    "skip_below": 30,
+    "pause_timeout": 10,
+    "finished_action": [],
     "tv": "media_player.tv",
     "source": "Optical 1",
     "standby_with_tv": True,
@@ -98,6 +101,7 @@ def _load(path: Path) -> Blueprint:
 def test_the_blueprints_are_there() -> None:
     assert [f"{_domain(f)}/{f.stem}" for f in FILES] == [
         "automation/follow_the_tv",
+        "automation/listening_log",
         "automation/night_volume_limit",
         "automation/now_playing",
         "automation/player_on_power",
@@ -866,3 +870,152 @@ async def test_the_night_limit_without_an_amplifier_or_number_does_nothing(hass:
     calls = async_mock_service(hass, "number", "set_value")
     await _night(hass)
     assert calls == []
+
+
+# ------------------------------------------------------------------ listening log (0.9)
+
+
+async def _listening_log(hass: HomeAssistant, **inputs) -> list:
+    logbook = async_mock_service(hass, "logbook", "log")
+    await hass.async_add_executor_job(_install, hass, "automation", "listening_log.yaml")
+    config = {
+        "automation": {
+            "alias": "listening log",
+            "use_blueprint": {
+                "path": "hegel_connect/listening_log.yaml",
+                "input": {"event_entity": EVENT, "amplifier": AMP, **inputs},
+            },
+        }
+    }
+    assert await async_setup_component(hass, "automation", config)
+    await hass.async_block_till_done()
+    return logbook
+
+
+async def _let_runs_go(hass: HomeAssistant) -> None:
+    """Let the runs go as far as they can. Not async_block_till_done: the run of the track that plays
+    waits for the next track, so it never finishes."""
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+
+async def _wait(hass: HomeAssistant, freezer, seconds: float) -> None:
+    await _let_runs_go(hass)  # first let the runs handle what just happened, at the time it happened
+    freezer.tick(timedelta(seconds=seconds))
+    async_fire_time_changed(hass)
+    await _let_runs_go(hass)
+
+
+def _song(hass: HomeAssistant, title: str, duration: int | None = 200, **attributes) -> None:
+    """The now-playing event fires (its state is the time of the event)."""
+    _amp(hass, "playing", "Network")
+    _track(hass, dt_util.utcnow().isoformat(), title, duration=duration, **attributes)
+
+
+def _messages(logbook: list) -> list[str]:
+    return [c.data["message"] for c in logbook]
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])  # the run of the track that still plays
+async def test_the_listening_log_leaves_pauses_out(hass: HomeAssistant, freezer) -> None:
+    logbook = await _listening_log(hass)
+    _song(hass, "One")
+    await _let_runs_go(hass)
+    await _wait(hass, freezer, 60)
+    _amp(hass, "paused", "Network")
+    await _wait(hass, freezer, 120)
+    _amp(hass, "playing", "Network")
+    await _wait(hass, freezer, 30)
+    _song(hass, "Two")
+    await _let_runs_go(hass)
+    assert _messages(logbook) == ["Artist - One: 1:30 of 3:20 (next track)"]
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])
+async def test_the_listening_log_marks_a_skip_and_caps_at_the_length(hass: HomeAssistant, freezer) -> None:
+    calls = async_mock_service(hass, "notify", "phone")
+    logbook = await _listening_log(
+        hass,
+        finished_action=[
+            {
+                "action": "notify.phone",
+                "data": {"message": "{{ title }} {{ listened }} {{ paused }} {{ skipped }} {{ reason }}"},
+            }
+        ],
+    )
+    _song(hass, "Short")
+    await _wait(hass, freezer, 10)
+    _song(hass, "Long", duration=100)
+    await _wait(hass, freezer, 300)  # played on past its length (a repeat, a wrong length)
+    _song(hass, "Interlude", duration=40)
+    await _wait(hass, freezer, 5)  # shorter than a minute: never a skip
+    _song(hass, "Last")
+    await _let_runs_go(hass)
+    assert _messages(logbook) == [
+        "Artist - Short: 0:10 of 3:20 (next track, skipped)",
+        "Artist - Long: 1:40 of 1:40 (next track)",
+        "Artist - Interlude: 0:05 of 0:40 (next track)",
+    ]
+    assert [c.data["message"] for c in calls] == [
+        "Short 10 0 True next_track",
+        "Long 100 0 False next_track",
+        "Interlude 5 0 False next_track",
+    ]
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])
+async def test_the_listening_log_ends_a_track_on_a_long_pause_standby_or_another_input(
+    hass: HomeAssistant, freezer
+) -> None:
+    logbook = await _listening_log(hass, pause_timeout=1)
+    _song(hass, "Paused")
+    await _wait(hass, freezer, 20)
+    _amp(hass, "paused", "Network")
+    await _wait(hass, freezer, 61)
+    _song(hass, "Standby")
+    await _wait(hass, freezer, 40)
+    _amp(hass, "off", "Network")
+    await _let_runs_go(hass)
+    _song(hass, "Other input")
+    await _wait(hass, freezer, 50)
+    _amp(hass, "on", "Optical 1")
+    await _let_runs_go(hass)
+    assert _messages(logbook) == [
+        "Artist - Paused: 0:20 of 3:20 (paused timeout, skipped)",
+        "Artist - Standby: 0:40 of 3:20 (standby)",
+        "Artist - Other input: 0:50 of 3:20 (source changed)",
+    ]
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])
+async def test_the_listening_log_rides_out_a_reload(hass: HomeAssistant, freezer) -> None:
+    """A reload: the event entity comes back with its old time and the player is briefly unavailable."""
+    logbook = await _listening_log(hass)
+    _song(hass, "One")
+    when = hass.states.get(EVENT).state
+    await _wait(hass, freezer, 30)
+    hass.states.async_set(EVENT, "unavailable")
+    _amp(hass, "unavailable", "Network")
+    await _wait(hass, freezer, 10)
+    _track(hass, when, "One", duration=200)
+    _amp(hass, "playing", "Network")
+    await _wait(hass, freezer, 20)
+    assert logbook == []  # no new track, nothing ended
+    _song(hass, "Two")
+    await _let_runs_go(hass)
+    assert _messages(logbook) == ["Artist - One: 0:50 of 3:20 (next track)"]
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])
+async def test_the_listening_log_on_the_radio(hass: HomeAssistant, freezer) -> None:
+    logbook = await _listening_log(hass)
+    _song(hass, "Song", duration=None, is_radio=True, station="Radio 10")
+    await _wait(hass, freezer, 15)
+    _song(hass, "Next song", duration=None, is_radio=True, station="Radio 10")
+    await _wait(hass, freezer, 200)
+    _song(hass, "Other station", duration=None, is_radio=True, station="Qmusic")
+    await _let_runs_go(hass)
+    assert _messages(logbook) == [
+        "Artist - Song: 0:15 (next track)",  # radio is never skipped
+        "Artist - Next song: 3:20 (station changed)",
+    ]

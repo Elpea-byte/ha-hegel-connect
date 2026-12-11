@@ -1,0 +1,166 @@
+blueprint:
+  name: Hegel Connect – listening log
+  description: >-
+    Writes every track you listened to, with how long you really listened,
+    when it ends: at the next track, a pause longer than you choose, a stop,
+    standby, another input or a lost connection. Pauses do not count, and the
+    time never goes past the length of the track. A track of a minute or more
+    that you left within the seconds you choose counts as skipped (not for
+    radio or podcasts). Uses the amplifier's now-playing event (enable that
+    entity first, it is off by default). In your own action you can use the
+    variables title, artist, album, station, service, quality, is_radio,
+    content_type, duration, listened and paused (seconds), skipped, reason
+    (next_track, station_changed, paused_timeout, stopped, standby,
+    source_changed or connection_lost), started and finished. A restart of
+    Home Assistant ends nothing: the track that played then is not written.
+  domain: automation
+  homeassistant:
+    min_version: 2025.4.0
+  source_url: https://github.com/Elpea-byte/ha-hegel-connect/blob/main/blueprints/automation/hegel_connect/listening_log.yaml
+  input:
+    event_entity:
+      name: Now-playing event
+      description: The amplifier's now-playing event (event.<name>_now_playing).
+      selector:
+        entity:
+          filter:
+            integration: hegel_connect
+            domain: event
+    amplifier:
+      name: Amplifier
+      selector:
+        entity:
+          filter:
+            integration: hegel_connect
+            domain: media_player
+    skip_below:
+      name: Skipped below
+      description: A track of a minute or more that you listened to for less than this counts as skipped.
+      default: 30
+      selector:
+        number:
+          min: 5
+          max: 120
+          step: 5
+          unit_of_measurement: s
+    pause_timeout:
+      name: Pause ends the track after
+      description: A pause longer than this ends the track; a shorter pause just does not count.
+      default: 10
+      selector:
+        number:
+          min: 1
+          max: 120
+          step: 1
+          unit_of_measurement: min
+    logbook:
+      name: Write to the logbook
+      default: true
+      selector:
+        boolean:
+    finished_action:
+      name: Extra action (optional)
+      description: >-
+        Runs when a track ends, for example to send it to a list, a file or a
+        scrobbler. Leave it empty to only write to the logbook.
+      default: []
+      selector:
+        action:
+
+# One run per track; the next track starts its own run while the last one writes its result.
+mode: parallel
+max: 10
+
+triggers:
+  # Not after a reload: the event entity then comes back with the time of the last event.
+  - trigger: state
+    entity_id: !input event_entity
+    not_from: [unavailable, unknown]
+    not_to: [unavailable, unknown]
+
+variables:
+  amplifier: !input amplifier
+  logbook: !input logbook
+  skip_below: !input skip_below
+  pause_timeout: !input pause_timeout
+  title: "{{ trigger.to_state.attributes.title }}"
+  artist: "{{ trigger.to_state.attributes.artist }}"
+  album: "{{ trigger.to_state.attributes.album }}"
+  station: "{{ trigger.to_state.attributes.station }}"
+  service: "{{ trigger.to_state.attributes.service }}"
+  quality: "{{ trigger.to_state.attributes.audio_quality }}"
+  is_radio: "{{ trigger.to_state.attributes.is_radio | default(false, true) }}"
+  content_type: "{{ trigger.to_state.attributes.content_type }}"
+  duration: "{{ trigger.to_state.attributes.duration }}"
+  started: "{{ now().isoformat() }}"
+  # Seconds counted while the amplifier says "playing"; a stretch starts at play_from.
+  play_from: "{{ as_timestamp(now()) if is_state(amplifier, 'playing') else none }}"
+  listened: 0
+  paused: 0
+  paused_since: "{{ none }}"
+  # The state the amplifier is in while it does not play ("" while it plays).
+  waiting: "{{ '' if is_state(amplifier, 'playing') else states(amplifier) }}"
+  reason: ""
+
+actions:
+  - repeat:
+      until: "{{ reason != '' }}"
+      sequence:
+        - wait_for_trigger:
+            - trigger: state
+              entity_id: !input event_entity
+              not_from: [unavailable, unknown]
+              not_to: [unavailable, unknown]
+              id: next
+            - trigger: state
+              entity_id: !input amplifier
+              to: ~  # state changes only, not every attribute (the position, the volume)
+              id: player
+          # How long the amplifier may stay out of "playing" before the track counts as ended.
+          timeout: >-
+            {{ {'paused': (pause_timeout | int(10)) * 60, 'idle': 5, 'unavailable': 60}.get(waiting, 21600 if waiting == '' else 60) }}
+        - variables:
+            t: "{{ as_timestamp(now()) }}"
+            via: "{{ wait.trigger.id if wait.trigger else 'timeout' }}"
+            new: "{{ wait.trigger.to_state.state if via == 'player' else '' }}"
+            ends: >-
+              {{ via in ['next', 'timeout'] or new in ['off', 'on'] }}
+            # A playing stretch ends when the track ends or the amplifier stops playing.
+            listened: >-
+              {{ listened + (t - play_from if play_from is number and (ends or new != 'playing') else 0) }}
+            paused: >-
+              {{ paused + (t - paused_since if paused_since is number and (ends or new == 'playing') else 0) }}
+            play_from: "{{ t if new == 'playing' and not ends else none }}"
+            # A pause runs on through buffering or a short drop, until the amplifier plays again.
+            paused_since: >-
+              {{ none if ends or new == 'playing'
+                 else (paused_since if paused_since is number else (t if new == 'paused' else none)) }}
+            waiting: "{{ '' if new == 'playing' else (new if via == 'player' else waiting) }}"
+            reason: >-
+              {%- if via == 'next' -%}
+                {{ 'station_changed' if is_radio and wait.trigger.to_state.attributes.station != station
+                   else 'next_track' }}
+              {%- elif via == 'timeout' -%}
+                {{ {'paused': 'paused_timeout', 'unavailable': 'connection_lost'}.get(waiting, 'stopped') }}
+              {%- elif new == 'off' -%}standby
+              {%- elif new == 'on' -%}source_changed
+              {%- endif -%}
+  - variables:
+      listened: >-
+        {{ ([listened, duration] | min if duration is number and duration > 0 else listened) | round(0) | int }}
+      paused: "{{ paused | round(0) | int }}"
+      skipped: >-
+        {{ not is_radio and content_type != 'podcast' and duration is number and duration >= 60
+           and listened < (skip_below | int(30)) }}
+      finished: "{{ now().isoformat() }}"
+  - if: "{{ logbook }}"
+    then:
+      - action: logbook.log
+        data:
+          name: Hegel
+          message: >-
+            {{ artist ~ ' - ' if artist }}{{ title }}: {{ listened // 60 }}:{{ '%02d' % (listened % 60) }}{{
+            ' of ' ~ (duration // 60) ~ ':' ~ ('%02d' % (duration % 60)) if duration is number and duration > 0 }}
+            ({{ reason | replace('_', ' ') }}{{ ', skipped' if skipped }})
+          entity_id: !input event_entity
+  - sequence: !input finished_action
