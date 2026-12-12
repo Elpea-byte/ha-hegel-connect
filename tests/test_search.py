@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -599,3 +600,65 @@ async def test_the_reused_form_on_a_gone_amplifier_is_not_replaced() -> None:
         await client.search_airable("radio", "qmusic")
     assert calls == ["rows airable:", "submit airable:form1"]
     assert client._search_forms == {"airable:x/radios": "airable:form1"}
+
+
+async def test_an_unknown_kind_is_refused_instead_of_searching_podcasts() -> None:
+    session = _Replies([])
+    client = HegelClient("192.0.2.10", session)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="radio' or 'podcast"):
+        await client.search_airable("radios", "Qmusic")  # type: ignore[arg-type]
+    assert session.asked == []
+
+
+async def test_two_searches_at_once_each_get_their_own_answer() -> None:
+    """The amplifier has one text per form: a second search must wait until the first has its results."""
+
+    class _Amplifier:
+        """Answers like an H150 and gives the event loop a turn on every request, as a real network does."""
+
+        def __init__(self) -> None:
+            self.text = ""
+            self.asked: list[str] = []
+
+        def request(self, method: str, url: str, **kwargs: Any) -> Any:
+            body = kwargs.get("json") or {}
+            path = str((kwargs.get("params") or {}).get("path") or body.get("path") or "")
+            amp = self
+
+            async def answer() -> Any:
+                await asyncio.sleep(0)
+                amp.asked.append(path)
+                if path == "airable:form5:q":
+                    amp.text = body["value"]["string_"]
+                    return True
+                if path == "airable:form5:submit":
+                    return {"result": {"path": f"results/{amp.text}"}}
+                if path.startswith("results/"):
+                    return {"rows": [_station(path.removeprefix("results/"), 1)]}
+                if path.endswith("/search"):
+                    return {"rowsRedirect": "airable:form5", "rows": []}
+                return RADIOS_ONLY
+
+            class _Response:
+                status = 200
+                charset = "utf-8"
+
+                def __init__(self, data: bytes) -> None:
+                    self.content = self
+                    self._data = data
+
+                async def iter_chunked(self, size: int):
+                    yield self._data
+
+            class _Context:
+                async def __aenter__(self_inner) -> _Response:
+                    return _Response(json.dumps(await answer()).encode())
+
+                async def __aexit__(self_inner, *exc: Any) -> bool:
+                    return False
+
+            return _Context()
+
+    client = HegelClient("192.0.2.10", _Amplifier())  # type: ignore[arg-type]
+    one, two = await asyncio.gather(client.search_airable("radio", "one"), client.search_airable("radio", "two"))
+    assert ([r["title"] for r in one], [r["title"] for r in two]) == (["one"], ["two"])

@@ -14,6 +14,7 @@ uses:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import ipaddress
@@ -21,7 +22,7 @@ import json
 import logging
 import math
 import re
-from typing import Any, NoReturn
+from typing import Any, Literal, NoReturn
 
 import aiohttp
 
@@ -168,6 +169,9 @@ PLACEHOLDER_TITLE = "Title Placeholder"
 CAST_RECEIVER = "Default Media Receiver"
 CAST_TITLE = "Google Cast"
 TRACK_TITLES_KEPT = 100
+# Radio favorites are read this many at a time, up to FAVORITES_LIMIT.
+FAVORITES_PAGE = 50
+FAVORITES_LIMIT = 200
 
 
 # Signs of UTF-8 read as Latin-1 or Windows-1252 ("é" arrives as "Ã©", "°" as "Â°"). Only a quick filter:
@@ -202,7 +206,10 @@ def _is_dsd(codec: str) -> bool:
 
 
 def remember_title(titles: dict[str, str], keys: list[str], title: Any) -> None:
-    """Keep the real title of a track under its id and path (the oldest go first)."""
+    """Keep the real title of a track under its id and path (the oldest go first).
+
+    Also for a station's name under its track path (``station_titles``): ``remember_title(names, [path], name)``.
+    """
     if not isinstance(title, str) or not title or title.startswith(PLACEHOLDER_TITLE):
         return
     for key in keys:
@@ -210,6 +217,18 @@ def remember_title(titles: dict[str, str], keys: list[str], title: Any) -> None:
         titles[key] = title
     while len(titles) > TRACK_TITLES_KEPT:
         titles.pop(next(iter(titles)))
+
+
+def _is_int(value: Any) -> bool:
+    """An int that is no bool (in Python True is also an int)."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _positive(value: Any) -> int | float | None:
+    """A number above zero, else None (a bool or a text is no number)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return None
+    return value
 
 
 def _dig(data: Any, *keys: str) -> Any:
@@ -385,7 +404,8 @@ class PlayerData:
 
     @property
     def is_radio(self) -> bool:
-        return bool(self._meta.get("radioStation"))
+        """Internet radio; a podcast is never radio, also when its stream says it is a station."""
+        return bool(self._meta.get("radioStation")) and not self.is_podcast
 
     @property
     def is_podcast(self) -> bool:
@@ -401,7 +421,10 @@ class PlayerData:
 
     @property
     def content_type(self) -> str:
-        """What plays: "podcast", "radio" or "music" (a podcast is never counted as radio)."""
+        """What plays: "podcast", "radio" or "music" (a podcast is never counted as radio).
+
+        "music" is also the answer when nothing or a Cast message plays: ask is_cast_message and state first.
+        """
         if self.is_podcast:
             return "podcast"
         return "radio" if self.is_radio else "music"
@@ -409,7 +432,9 @@ class PlayerData:
     @property
     def station(self) -> str | None:
         """Name of the radio station; None when something else plays."""
-        return (self.container_title or self.known_station) if self.is_radio else None
+        if not self.is_radio:
+            return None
+        return self.container_title or self._radio_text(self.known_station)
 
     @property
     def container_title(self) -> str | None:
@@ -470,19 +495,19 @@ class PlayerData:
     @property
     def sample_rate(self) -> float | None:
         """kHz."""
-        rate = self._resource.get("sampleFrequency")
-        return rate / 1000 if isinstance(rate, (int, float)) and rate > 0 else None
+        rate = _positive(self._resource.get("sampleFrequency"))
+        return rate / 1000 if rate is not None else None
 
     @property
     def bit_depth(self) -> int | None:
-        bits = self._resource.get("bitsPerSample")
-        return int(bits) if isinstance(bits, (int, float)) and bits > 0 else None
+        bits = _positive(self._resource.get("bitsPerSample"))
+        return int(bits) if bits is not None else None
 
     @property
     def bitrate(self) -> int | None:
         """kbit/s."""
-        rate = self._resource.get("bitRate") or self._resource.get("nominalBitRate")
-        return round(rate / 1000) if isinstance(rate, (int, float)) and rate > 0 else None
+        rate = _positive(self._resource.get("bitRate") or self._resource.get("nominalBitRate"))
+        return round(rate / 1000) if rate is not None else None
 
     @property
     def quality(self) -> str | None:
@@ -511,7 +536,7 @@ class PlayerData:
             return "lossy"
         if _dig(res, "quality", "qobuzHiRes"):
             return "hi_res"
-        bits, rate = self.bit_depth, res.get("sampleFrequency") or 0
+        bits, rate = self.bit_depth, _positive(res.get("sampleFrequency")) or 0
         if any(tag in codec for tag in LOSSLESS_CODECS):
             if (bits and bits > 16) or rate > 48000:
                 return "hi_res"
@@ -576,7 +601,7 @@ class HegelState:
     # Real titles of tracks by id and path (shared with the client, which adds the tracks it starts).
     track_titles: dict[str, str] = field(default_factory=dict)
     # Station names by track path, for a station that plays from a list without its name (shared with the
-    # client; the coordinator reads a missing name once).
+    # client; the caller reads a missing name once, with get_raw on the track path).
     station_titles: dict[str, str] = field(default_factory=dict)
     # Auto standby in seconds, when the amplifier pushed it (None until a change comes).
     idle_time: int | None = None
@@ -586,7 +611,7 @@ class HegelState:
 
     def set_play_time(self, value: Any) -> None:
         ms = unwrap(value)
-        if isinstance(ms, (int, float)) and ms >= 0 and self.player.duration:
+        if not isinstance(ms, bool) and isinstance(ms, (int, float)) and ms >= 0 and self.player.duration:
             self.position = round(ms / 1000)
             self.position_at = datetime.now(UTC)
         else:
@@ -605,6 +630,8 @@ class HegelState:
             if target:
                 self.power = target
             return True
+        if path in (PATH_VOLUME, PATH_SOURCE, PATH_VOLUME_TYPE) and isinstance(unwrap(value), bool):
+            return False
         if path == PATH_VOLUME:
             self.volume = int(unwrap(value))
             return True
@@ -717,6 +744,7 @@ class HegelClient:
         self.base_url = f"http://{url_host(host)}"
         self._session = session
         self._timeout = request_timeout
+        self._client_timeout = aiohttp.ClientTimeout(total=request_timeout)
         # One search at a time: the amplifier gives every search its own form.
         self._search_lock = asyncio.Lock()
         self._search_forms: dict[str, str] = {}
@@ -724,6 +752,9 @@ class HegelClient:
         self.track_titles: dict[str, str] = {}
         # Names of stations that played without one (see HegelState.station_titles).
         self.station_titles: dict[str, str] = {}
+
+    def __repr__(self) -> str:
+        return f"HegelClient({self.host!r})"
 
     # ---------------------------------------------------------------- basics
 
@@ -743,7 +774,7 @@ class HegelClient:
                 url,
                 params=params,
                 json=payload,
-                timeout=aiohttp.ClientTimeout(total=timeout or self._timeout),
+                timeout=self._client_timeout if timeout is None else aiohttp.ClientTimeout(total=timeout),
             ) as resp:
                 text = await _read_text(resp)
                 if resp.status >= 400:
@@ -858,7 +889,7 @@ class HegelClient:
             else:
                 continue
             index = unwrap(value)
-            if isinstance(name, str) and isinstance(index, int):
+            if isinstance(name, str) and _is_int(index):
                 result.append(HegelSource(index, name))
         return result
 
@@ -944,11 +975,11 @@ class HegelClient:
         await self.set_value(PATH_MUTE, {"type": "bool_", "bool_": bool(mute)})
 
     async def set_source(self, index: int) -> None:
-        """Select an input by its index (see sources()); no retry, see the coordinator."""
+        """Select an input by its index (see sources()); no retry: an amplifier that refuses has a reason."""
         await self.set_value(PATH_SOURCE, {"type": "i32_", "i32_": int(index)})
 
     async def control(self, command: str) -> None:
-        """play, pause, next or previous."""
+        """play, pause, stop, next or previous."""
         await self.activate(PATH_CONTROL, {"control": command})
 
     async def seek(self, position_ms: int) -> None:
@@ -972,6 +1003,8 @@ class HegelClient:
         """
         try:
             item = await self.get_raw(path)
+        except HegelConnectionError:
+            raise  # the amplifier is gone: reading the folder would only wait for the timeout again
         except HegelError:
             item = None
         if isinstance(item, dict) and item.get("type") not in (None, "container"):
@@ -1024,11 +1057,22 @@ class HegelClient:
             raise HegelError("No radio section found")
         return f"{radios}/favorites"
 
-    async def favorites(self) -> list[dict[str, Any]]:
-        """Radio favorites as saved in the Hegel Control app: title, icon, path, id."""
-        data = await self.get_rows(await self.favorites_path(), 0, 50)
+    async def favorites(self, limit: int = FAVORITES_LIMIT) -> list[dict[str, Any]]:
+        """Radio favorites as saved in the Hegel Control app: title, icon, path, id.
+
+        Read 50 at a time; a full page means there may be more (an H150 with five favorites needs one read).
+        """
+        path = await self.favorites_path()
+        rows: list[Any] = []
+        while len(rows) < limit:
+            page = (await self.get_rows(path, len(rows), FAVORITES_PAGE)).get("rows", [])
+            if not isinstance(page, list) or not page:
+                break
+            rows.extend(page)
+            if len(page) < FAVORITES_PAGE:
+                break
         result = []
-        for row in data.get("rows", []):
+        for row in rows[:limit]:
             if not isinstance(row, dict) or not row.get("path") or not row.get("title"):
                 continue
             icon = row.get("icon")
@@ -1052,7 +1096,9 @@ class HegelClient:
             raise HegelError("The search gave no result list")
         return result
 
-    async def search_airable(self, kind: str, query: str, limit: int = SEARCH_LIMIT) -> list[dict[str, Any]]:
+    async def search_airable(
+        self, kind: Literal["radio", "podcast"], query: str, limit: int = SEARCH_LIMIT
+    ) -> list[dict[str, Any]]:
         """Search internet radio (``kind`` "radio") or podcasts ("podcast"), as the web client does.
 
         The search is a form on the amplifier: the section's search node redirects to a form
@@ -1062,10 +1108,13 @@ class HegelClient:
         (by location, language and genre) that start every list. At most ``limit`` rows (the
         amplifier gives 20 per request).
         """
+        sections = {"radio": "radios", "podcast": "feeds"}
+        if kind not in sections:
+            raise ValueError(f"kind must be 'radio' or 'podcast', not {kind!r}")
+        section = sections[kind]
         query = query.strip()
         if not query:
             return []
-        section = "radios" if kind == "radio" else "feeds"
         root = await self.get_rows(PATH_AIRABLE_ROOT, 0, 10)
         base = next(
             (
@@ -1134,6 +1183,7 @@ class HegelClient:
 # speak Hegel's IP control protocol on TCP 50001. They belong in Home Assistant's
 # built-in "hegel" integration; recognising them lets setup say so.
 IP_CONTROL_PORT = 50001
+IP_CONTROL_READ_LIMIT = 1024
 
 
 async def async_has_ip_control(host: str, timeout: float = 3) -> bool:
@@ -1145,7 +1195,8 @@ async def async_has_ip_control(host: str, timeout: float = 3) -> bool:
     writer = None
     try:
         async with asyncio.timeout(timeout):
-            reader, writer = await asyncio.open_connection(host, IP_CONTROL_PORT)
+            # A small buffer: an answer is a few bytes, and another device on this port may send a lot.
+            reader, writer = await asyncio.open_connection(host, IP_CONTROL_PORT, limit=IP_CONTROL_READ_LIMIT)
             writer.write(b"-p.?\r")
             await writer.drain()
             reply = await reader.readuntil(b"\r")
@@ -1154,4 +1205,6 @@ async def async_has_ip_control(host: str, timeout: float = 3) -> bool:
     finally:
         if writer is not None:
             writer.close()
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(writer.wait_closed(), 0.5)
     return reply.startswith((b"-p.", b"-e."))

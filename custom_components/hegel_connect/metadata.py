@@ -12,9 +12,9 @@ TECHNICAL_MARKERS = frozenset({"commercial-in", "commercial-out", "ad break"})
 # The client shows the real title instead (api.PlayerData.title); this is the safety net for anything that reads
 # the raw text.
 PLACEHOLDER_PREFIX = "title placeholder"
-# Whole radio titles that are no song, in the six languages of the integration. Only a whole title counts
-# ("Huey Lewis & The News - Hip to Be Square" stays a song), and only on radio (an album track may be called
-# "Weather"). Compared after casefold, so the accents stay.
+# Whole radio titles that are no song, in English, Dutch, Norwegian, German, French and Spanish. Only a whole
+# title counts ("Huey Lewis & The News - Hip to Be Square" stays a song), and only on radio (an album track may
+# be called "Weather"). Compared after casefold, so the accents stay.
 NON_TRACK_TITLES = frozenset(
     {
         # English
@@ -122,7 +122,7 @@ def is_non_track(
     """The text is no song: the station or its slogan, a marker, a jingle, a bare link, a played link, or the
     placeholder of a podcast episode.
 
-    For the now-playing event (a listening log); the media player still shows programme names.
+    For a listening log or a now-playing message; a player screen may still show programme names.
     """
     text = title.strip().casefold()
     name = (station or "").strip().casefold()

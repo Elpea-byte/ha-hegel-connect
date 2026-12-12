@@ -133,6 +133,7 @@ async def test_sources_from_dict_and_list_rows() -> None:
         ["Short"],
         "nonsense",
         {"title": 5, "value": _i32(3)},
+        {"title": "Bool", "value": {"type": "bool_", "bool_": True}},  # True is no input number
     ]
     amp = _Amp({("getRows", PATH_SOURCES): {"rows": rows}})
     assert [(s.index, s.name) for s in await amp.sources()] == [(1, "XLR"), (2, "RCA")]
@@ -246,7 +247,9 @@ async def test_play_path_plays_a_track_directly() -> None:
     await amp.play_path("upnp:/track")
     [(path, value)] = amp.activated()
     assert path == PATH_CONTROL
-    assert value["trackRoles"] == track and value["mediaRoles"] == track and value["type"] is None
+    assert value["trackRoles"] == track
+    assert value["mediaRoles"] == track
+    assert value["type"] is None
 
 
 async def test_play_path_plays_a_folder_from_its_first_item() -> None:
@@ -282,6 +285,13 @@ async def test_play_path_passes_on_a_lost_connection() -> None:
         await amp.play_path("x")
 
 
+async def test_play_path_does_not_wait_twice_for_a_gone_amplifier() -> None:
+    amp = _Amp({("getData", "x"): HegelConnectionError("no answer")})
+    with pytest.raises(HegelConnectionError):
+        await amp.play_path("x")
+    assert [e for m, e, p in amp.sent] == ["getData"]  # the folder is not read after the first timeout
+
+
 async def test_play_in_container_reads_the_parent_when_the_rows_do_not_say_playable() -> None:
     parent = {"type": "container", "containerPlayable": True, "title": "Playlist"}
     item = {"type": "audio", "path": "pl/3", "title": "Three"}
@@ -296,7 +306,8 @@ async def test_play_in_container_with_an_unreadable_parent_plays_the_item_alone(
     amp = _Amp({("getRows", "pl"): {"rows": [item]}, ("getData", "pl"): HegelError("404")})
     await amp.play_in_container("pl", 0)
     [(_, value)] = amp.activated()
-    assert value["mediaRoles"] == item and value["type"] is None
+    assert value["mediaRoles"] == item
+    assert value["type"] is None
 
 
 async def test_play_in_container_with_a_given_parent_does_not_read_it() -> None:
@@ -318,7 +329,8 @@ async def test_a_radio_station_is_played_on_its_own_even_in_a_playable_folder() 
     amp = _Amp({("getRows", "airable:r"): {"rows": [station]}})
     await amp.play_in_container("airable:r", 0, folder)
     [(_, value)] = amp.activated()
-    assert value["mediaRoles"] == station and value["type"] is None
+    assert value["mediaRoles"] == station
+    assert value["type"] is None
 
 
 # ------------------------------------------------------------------ radio favorites
@@ -347,6 +359,42 @@ async def test_favorites_are_read_from_the_radio_section() -> None:
         {"title": "Qmusic", "path": f"{RADIOS}/fav/1", "id": "fav-1", "icon": "https://logo/1.png"},
         {"title": "Radio 10", "path": f"{RADIOS}/fav/2", "id": "fav-2", "icon": None},
     ]
+
+
+def _favorite(number: int) -> dict[str, Any]:
+    return {"title": f"Station {number}", "path": f"{RADIOS}/fav/{number}", "id": f"fav-{number}"}
+
+
+class _Pages(_Amp):
+    """The favorites folder with `total` stations, given 50 at a time like getRows does."""
+
+    def __init__(self, total: int) -> None:
+        super().__init__({("getRows", PATH_AIRABLE_ROOT): _root(RADIOS)})
+        self.total = total
+        self.pages: list[tuple[str, str]] = []
+
+    async def _request(self, method: str, endpoint: str, *, params=None, payload=None, timeout=None) -> Any:
+        if endpoint == "getRows" and (params or {}).get("path") == f"{RADIOS}/favorites":
+            start, end = int(params["from"]), int(params["to"])
+            self.pages.append((params["from"], params["to"]))
+            return {"rows": [_favorite(n) for n in range(start, min(end, self.total))]}
+        return await super()._request(method, endpoint, params=params, payload=payload, timeout=timeout)
+
+
+@pytest.mark.parametrize(
+    ("total", "pages", "found"),
+    [
+        (5, [("0", "50")], 5),  # an H150 with five favorites: one read, as before
+        (50, [("0", "50"), ("50", "100")], 50),
+        (60, [("0", "50"), ("50", "100")], 60),
+        (450, [("0", "50"), ("50", "100"), ("100", "150"), ("150", "200")], 200),  # at most 200
+    ],
+)
+async def test_more_than_50_favorites_are_read_in_pages(total: int, pages: list[tuple[str, str]], found: int) -> None:
+    amp = _Pages(total)
+    favorites = await amp.favorites()
+    assert (amp.pages, len(favorites)) == (pages, found)
+    assert favorites[-1]["title"] == f"Station {found - 1}"
 
 
 async def test_no_radio_section_is_an_error() -> None:
@@ -399,6 +447,9 @@ class _Writer:
     def close(self) -> None:
         self.closed = True
 
+    async def wait_closed(self) -> None:
+        self.waited = True
+
 
 def _connection(monkeypatch: pytest.MonkeyPatch, reply: bytes | Exception | None) -> _Writer:
     """The TCP connection to port 50001, as a fake (the tests may not open sockets)."""
@@ -412,7 +463,8 @@ def _connection(monkeypatch: pytest.MonkeyPatch, reply: bytes | Exception | None
             assert isinstance(reply, bytes)
             return reply
 
-    async def open_connection(host: str, port: int):
+    async def open_connection(host: str, port: int, limit: int):
+        assert limit == api.IP_CONTROL_READ_LIMIT  # an answer is a few bytes: no 64 KiB buffer
         seen.append((host, port))
         if isinstance(reply, Exception):
             raise reply
@@ -430,6 +482,7 @@ async def test_ip_control_answers(monkeypatch: pytest.MonkeyPatch, reply: bytes,
     assert writer.data == b"-p.?\r"  # only the power query, read-only
     assert writer.seen == [("192.0.2.20", api.IP_CONTROL_PORT)]  # type: ignore[attr-defined]
     assert writer.closed
+    assert writer.waited
 
 
 async def test_ip_control_without_an_answer_is_false(monkeypatch: pytest.MonkeyPatch) -> None:
