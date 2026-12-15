@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 import pytest
 
-from custom_components.hegel_connect.api import HegelClient, HegelError
+from custom_components.hegel_connect.api import HegelClient, HegelConnectionError, HegelError
 
 from .conftest import FakeHegel
 
@@ -30,6 +30,8 @@ SECTIONS = {
 
 
 RADIOS_ONLY = {"rows": [{"path": f"airable:{HOST}/airable/radios"}]}
+# An amplifier that does not give the results directly: the client then uses the search form.
+NO_LIST: dict[str, Any] = {"rows": []}
 
 
 def _station(title: str, number: int) -> dict[str, Any]:
@@ -302,6 +304,7 @@ async def test_the_client_follows_the_form_like_the_web_client() -> None:
                     {"title": "Podcasts", "path": f"airable:{HOST}/airable/feeds"},
                 ]
             },
+            NO_LIST,
             {"rowsRedirect": "airable:form7", "rows": []},
             True,
             {"xclass": "NsdkActionReply", "result": {"path": results_path}},
@@ -314,21 +317,83 @@ async def test_the_client_follows_the_form_like_the_web_client() -> None:
     assert [(m, e) for m, e, _ in session.asked] == [
         ("GET", "getRows"),
         ("GET", "getRows"),
+        ("GET", "getRows"),
         ("POST", "setData"),
         ("POST", "setData"),
         ("GET", "getRows"),
     ]
     # The form is the one the search node redirects to (the number changes), the text is trimmed,
     # and the result path goes back exactly as the amplifier gave it (it contains \\? and \\=).
-    assert session.asked[1][2]["path"] == f"airable:{HOST}/airable/radios/search"
-    assert session.asked[2][2] == {
+    assert session.asked[2][2]["path"] == f"airable:{HOST}/airable/radios/search"
+    assert session.asked[3][2] == {
         "path": "airable:form7:q",
         "role": "value",
         "value": {"type": "string_", "string_": "Radio 10"},
     }
-    assert session.asked[3][2] == {"path": "airable:form7:submit", "role": "activate", "value": {}}
-    assert session.asked[4][2]["path"] == results_path
-    assert session.asked[4][2]["from"] == "0" and session.asked[4][2]["to"] == "19"
+    assert session.asked[4][2] == {"path": "airable:form7:submit", "role": "activate", "value": {}}
+    assert session.asked[5][2]["path"] == results_path
+    assert session.asked[5][2]["from"] == "0" and session.asked[5][2]["to"] == "19"
+
+
+async def test_the_results_are_read_directly_without_a_form() -> None:
+    """The path is the one the form of an H150 answers with; no form is made, and nothing is written."""
+    session = _Replies([RADIOS_ONLY, {"rowsCount": 349, "rows": [*_filters(), _station("Radio 10", 1)]}])
+    client = HegelClient("192.0.2.10", session)  # type: ignore[arg-type]
+    assert [r["title"] for r in await client.search_airable("radio", " Radio 10 ")] == ["Radio 10"]
+    assert [(method, endpoint) for method, endpoint, _ in session.asked] == [("GET", "getRows"), ("GET", "getRows")]
+    assert session.asked[1][2] == {
+        "path": f"airable:{HOST}/airable/radios/search\\?q\\=Radio%2010",
+        "roles": "@all",
+        "from": "0",
+        "to": "19",
+    }
+
+
+async def test_nothing_found_does_not_try_the_form() -> None:
+    """Seen on an H150: a search without results still has the three filter rows."""
+    session = _Replies([RADIOS_ONLY, {"rowsCount": 3, "rows": _filters()}])
+    assert await HegelClient("192.0.2.10", session).search_airable("radio", "zzzzqq") == []  # type: ignore[arg-type]
+    assert len(session.asked) == 2
+
+
+async def test_the_text_of_a_direct_search_is_escaped() -> None:
+    session = _Replies([RADIOS_ONLY, {"rows": _filters()}])
+    await HegelClient("192.0.2.10", session).search_airable("radio", "AC/DC & 1=2?\\")  # type: ignore[arg-type]
+    assert session.asked[1][2]["path"].endswith("/search\\?q\\=AC%2FDC%20%26%201%3D2%3F%5C")
+
+
+async def test_an_error_on_the_direct_list_uses_the_form() -> None:
+    client = HegelClient("192.0.2.10", None)  # type: ignore[arg-type]
+
+    async def get_rows(path: str, start: int = 0, count: int = 50) -> dict[str, Any]:
+        if path == "airable:":
+            return RADIOS_ONLY
+        if "/search\\?q" in path:
+            raise HegelError("getRows 500")
+        return {"rows": [_station("one", 1)]} if path == "results" else {"rowsRedirect": "airable:form1"}
+
+    async def submit(form: str, query: str) -> str:
+        return "results"
+
+    client.get_rows = get_rows  # type: ignore[method-assign,assignment]
+    client._submit_search = submit  # type: ignore[method-assign]
+    assert [r["title"] for r in await client.search_airable("radio", "one")] == ["one"]
+
+
+async def test_a_gone_amplifier_is_asked_for_the_results_once() -> None:
+    client = HegelClient("192.0.2.10", None)  # type: ignore[arg-type]
+    asked: list[str] = []
+
+    async def get_rows(path: str, start: int = 0, count: int = 50) -> dict[str, Any]:
+        asked.append(path)
+        if path == "airable:":
+            return RADIOS_ONLY
+        raise HegelConnectionError("no answer")
+
+    client.get_rows = get_rows  # type: ignore[method-assign,assignment]
+    with pytest.raises(HegelConnectionError):
+        await client.search_airable("radio", "one")
+    assert len(asked) == 2
 
 
 async def test_the_client_can_search_podcasts_too() -> None:
@@ -341,6 +406,7 @@ async def test_the_client_can_search_podcasts_too() -> None:
                     {"title": "Podcasts", "path": f"airable:{HOST}/airable/feeds"},
                 ]
             },
+            NO_LIST,
             {"rowsRedirect": "airable:form2", "rows": []},
             True,
             {"result": {"path": f"airable:{HOST}/airable/feeds/search\\?q\\=nieuws"}},
@@ -349,7 +415,7 @@ async def test_the_client_can_search_podcasts_too() -> None:
     )
     client = HegelClient("192.0.2.10", session)  # type: ignore[arg-type]
     assert [r["title"] for r in await client.search_airable("podcast", "nieuws")] == ["Nieuwsweekend"]
-    assert session.asked[1][2]["path"] == f"airable:{HOST}/airable/feeds/search"
+    assert session.asked[2][2]["path"] == f"airable:{HOST}/airable/feeds/search"
 
 
 async def test_an_empty_search_asks_nothing() -> None:
@@ -362,10 +428,11 @@ async def test_an_empty_search_asks_nothing() -> None:
     ("answers", "message"),
     [
         ([{"rows": []}], "No radios section found"),
-        ([RADIOS_ONLY, {"rows": []}], "no search form"),
+        ([RADIOS_ONLY, NO_LIST, {"rows": []}], "no search form"),
         (
             [
-                {"rows": [{"path": f"airable:{HOST}/airable/radios"}]},
+                RADIOS_ONLY,
+                NO_LIST,
                 {"rowsRedirect": "airable:form1"},
                 True,
                 {"result": {}},
@@ -393,9 +460,11 @@ async def test_the_search_form_is_used_again() -> None:
     session = _Replies(
         [
             RADIOS_ONLY,
+            NO_LIST,
             {"rowsRedirect": "airable:form3", "rows": []},
             *_search_answers("form3", "one"),
             RADIOS_ONLY,
+            NO_LIST,
             *_search_answers("form3", "two"),
         ]
     )
@@ -425,9 +494,11 @@ async def test_a_form_that_is_gone_is_replaced() -> None:
     session = _Gone(
         [
             RADIOS_ONLY,
+            NO_LIST,
             {"rowsRedirect": "airable:form3", "rows": []},
             *_search_answers("form3", "one"),
             RADIOS_ONLY,
+            NO_LIST,
             {"rowsRedirect": "airable:form1", "rows": []},
             *_search_answers("form1", "two"),
         ]
@@ -538,8 +609,6 @@ async def test_a_favorite_with_the_same_name_is_told_apart_too(hass: HomeAssista
 async def test_no_answer_while_telling_apart_keeps_the_names_without_more_waits(
     hass: HomeAssistant, fake_hegel, config_entry, monkeypatch
 ) -> None:
-    from custom_components.hegel_connect.api import HegelConnectionError
-
     FakeHegel.search_results = {"radio": [_station("Radio X", 1), _station("Radio X", 2), _station("Radio Y", 3)]}
     reads: list[str] = []
 
@@ -580,12 +649,12 @@ async def test_a_station_without_a_slogan_gets_its_bitrate_also_when_one_with_a_
 
 async def test_the_reused_form_on_a_gone_amplifier_is_not_replaced() -> None:
     """No new search form while the amplifier does not answer: it would not help, and every form stays."""
-    from custom_components.hegel_connect.api import HegelConnectionError
-
     client = HegelClient("192.0.2.10", None)  # type: ignore[arg-type]
     calls: list[str] = []
 
     async def get_rows(path: str, start: int = 0, count: int = 50) -> dict:
+        if "/search" in path:
+            raise HegelError("no direct results")
         calls.append(f"rows {path}")
         return {"rows": [{"path": "airable:x/radios", "title": "Radio"}]}
 
@@ -635,6 +704,8 @@ async def test_two_searches_at_once_each_get_their_own_answer() -> None:
                     return {"result": {"path": f"results/{amp.text}"}}
                 if path.startswith("results/"):
                     return {"rows": [_station(path.removeprefix("results/"), 1)]}
+                if "/search\\?q" in path:
+                    return NO_LIST
                 if path.endswith("/search"):
                     return {"rowsRedirect": "airable:form5", "rows": []}
                 return RADIOS_ONLY

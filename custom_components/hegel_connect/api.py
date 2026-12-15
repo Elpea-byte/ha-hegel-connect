@@ -24,7 +24,7 @@ import math
 import re
 from typing import Any, Literal, NoReturn
 import unicodedata
-from urllib.parse import quote_plus
+from urllib.parse import quote, quote_plus
 
 import aiohttp
 
@@ -1173,11 +1173,11 @@ class HegelClient:
         limit: int = SEARCH_LIMIT,
         country: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Search internet radio (``kind`` "radio") or podcasts ("podcast"), as the web client does.
+        """Search internet radio (``kind`` "radio") or podcasts ("podcast").
 
-        The search is a form on the amplifier: the section's search node redirects to a form
-        (``airable:formN``, N counts up), the text goes into its ``q`` field, activating ``submit``
-        answers with the path of the result list, and that list is read like any other folder.
+        The result list is a folder with the text in its path, so one read is enough. The web client
+        goes through a search form instead; that way is kept for an amplifier that does not give the
+        list directly (see _search_form).
         The result rows are returned as the amplifier gives them, without the three filter rows
         (by location, language and genre) that start every list. At most ``limit`` rows (the
         amplifier gives 20 per request).
@@ -1209,7 +1209,7 @@ class HegelClient:
         if kind == "radio" and country:
             own = asyncio.create_task(self._country_rows(base, country, query, limit))
         try:
-            rows = await self._search_form(base, query, limit)
+            rows = await self._search_rows(base, query, limit)
             if own is not None and country:
                 rows = _own_country_first(rows, await own, query, country.strip().upper())
         finally:
@@ -1217,8 +1217,31 @@ class HegelClient:
                 own.cancel()  # the search failed or was cancelled; nothing happens when it is done
         return rows[:limit]
 
+    async def _search_rows(self, base: str, query: str, limit: int) -> list[dict[str, Any]]:
+        """The results of a search in a section, read directly, or else through the search form.
+
+        The path is the one the form gives on an H150. A search that finds nothing still has the three
+        filter rows there, so a list without any row means that this way does not work.
+        """
+        path = f"{base}/search\\?q\\={quote(query, safe='')}"
+        try:
+            data = await self.get_rows(path, 0, max(limit, 1) - 1)
+        except HegelConnectionError:
+            raise  # the amplifier is gone: the form would not help
+        except HegelError as err:
+            _LOGGER.debug("No direct search results, using the search form: %s", err)
+        else:
+            if data.get("rows"):
+                return _result_rows(data)
+        return await self._search_form(base, query, limit)
+
     async def _search_form(self, base: str, query: str, limit: int) -> list[dict[str, Any]]:
-        """The results of the search form of a section (see search_airable)."""
+        """The results of the search form of a section, as the web client gets them.
+
+        The section's search node redirects to a form (``airable:formN``, N counts up), the text goes
+        into its ``q`` field, activating ``submit`` answers with the path of the result list, and that
+        list is read like any other folder.
+        """
         async with self._search_lock:
             result = None
             if (known := self._search_forms.get(base)) is not None:

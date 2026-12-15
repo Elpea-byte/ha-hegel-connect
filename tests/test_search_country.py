@@ -10,7 +10,7 @@ import asyncio
 import json
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote_plus
+from urllib.parse import unquote, unquote_plus
 
 import pytest
 
@@ -19,6 +19,8 @@ from custom_components.hegel_connect.api import HegelClient, HegelConnectionErro
 from custom_components.hegel_connect.places import AIRABLE_PLACES
 
 RECORDED = json.loads((Path(__file__).parent / "fixtures" / "h150_radio_search.json").read_text(encoding="utf-8"))
+# What a search without results gives: only the filter rows.
+NOTHING = {"rows": [row for row in RECORDED["search"]["Qmusic"]["rows"] if "/filter" in row["id"]]}
 COUNTRIES = {AIRABLE_PLACES[code]: answers for code, answers in RECORDED["country"].items()}
 
 
@@ -30,10 +32,6 @@ class _Amplifier(HegelClient):
         self.country = country  # what the search within a country does instead: an error, an answer, or a wait
         self.asked: list[str] = []
 
-    async def _submit_search(self, form: str, query: str) -> str:
-        await asyncio.sleep(0)
-        return f"results/{query}"
-
     async def get_rows(
         self, path: str, start: int = 0, count: int = 50, timeout: float | None = None
     ) -> dict[str, Any]:
@@ -41,10 +39,8 @@ class _Amplifier(HegelClient):
         await asyncio.sleep(0)
         if path == "airable:":
             return RECORDED["sections"]
-        if path.endswith("/search"):
-            return {"rowsRedirect": "airable:form1", "rows": []}
-        if path.startswith("results/"):
-            return RECORDED["search"].get(path.removeprefix("results/"), {"rows": []})
+        if "/search\\?q\\=" in path:
+            return RECORDED["search"].get(unquote(path.partition("\\?q\\=")[2]), NOTHING)
         assert "/airable/radios/filter\\?o\\=" in path
         if isinstance(self.country, Exception):
             raise self.country
@@ -129,7 +125,7 @@ async def test_a_slow_country_search_is_not_waited_for(monkeypatch: pytest.Monke
 
 async def test_a_failed_search_stops_the_country_search_too() -> None:
     class _Broken(_Amplifier):
-        async def _submit_search(self, form: str, query: str) -> str:
+        async def _search_rows(self, base: str, query: str, limit: int) -> list[dict[str, Any]]:
             raise HegelError("boom")
 
     before = asyncio.all_tasks()
