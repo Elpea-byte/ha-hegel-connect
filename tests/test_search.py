@@ -488,7 +488,7 @@ async def test_the_same_slogan_uses_the_bitrate(hass: HomeAssistant, fake_hegel,
     _raw(1, _details("Rock", 128000, 48000))
     _raw(2, _details("Rock", 320000))
     await _setup(hass, config_entry)
-    assert [item["title"] for item in await _search(hass, "x")] == ["Radio X (128 kbps)", "Radio X (320 kbps)"]
+    assert [item["title"] for item in await _search(hass, "x")] == ["Radio X (320 kbps)", "Radio X (128 kbps)"]
 
 
 @needs_search
@@ -550,7 +550,7 @@ async def test_no_answer_while_telling_apart_keeps_the_names_without_more_waits(
     await _setup(hass, config_entry)
     monkeypatch.setattr(FakeHegel, "get_raw", gone)
     assert [item["title"] for item in await _search(hass, "zzz")] == ["Radio X", "Radio X", "Radio Y"]
-    assert len(reads) == 2  # both at once, nothing after the amplifier stopped answering
+    assert len(reads) == 1  # nothing more after the amplifier stopped answering
 
 
 @needs_search
@@ -662,3 +662,153 @@ async def test_two_searches_at_once_each_get_their_own_answer() -> None:
     client = HegelClient("192.0.2.10", _Amplifier())  # type: ignore[arg-type]
     one, two = await asyncio.gather(client.search_airable("radio", "one"), client.search_airable("radio", "two"))
     assert ([r["title"] for r in one], [r["title"] for r in two]) == (["one"], ["two"])
+
+
+# ------------------------------------------------------------------ own country and bitrate (0.9)
+
+
+@needs_search
+@pytest.mark.parametrize("country", ["NL", None])
+async def test_the_country_of_home_assistant_is_searched(
+    hass: HomeAssistant, fake_hegel, config_entry, country: str | None
+) -> None:
+    hass.config.country = country
+    FakeHegel.search_results = {"radio": [_station("Sublime", 1)]}
+    await _setup(hass, config_entry)
+    assert [item["title"] for item in await _search(hass, "sublime")] == ["Sublime"]
+    assert fake_hegel[-1].search_countries == [country]
+
+
+@needs_search
+async def test_the_country_tells_apart_what_is_the_same_otherwise(
+    hass: HomeAssistant, fake_hegel, config_entry
+) -> None:
+    """Qmusic in the Netherlands and in Belgium: the same slogan and bitrates on an H150."""
+    FakeHegel.search_results = {"radio": [{**_station("Qmusic", 1), "country": "NL"}, _station("Qmusic", 2)]}
+    _raw(1, _details("Q sounds better with you", 128000, 96000))
+    _raw(2, _details("Q sounds better with you", 128000, 96000))
+    await _setup(hass, config_entry)
+    assert [item["title"] for item in await _search(hass, "zzz")] == ["Qmusic (NL)", "Qmusic"]
+
+
+@needs_search
+async def test_a_favorite_gets_its_country_from_the_search(hass: HomeAssistant, fake_hegel, config_entry) -> None:
+    """The favorite is left out of the results, but the search knew its country."""
+    favorite = {**_station("Qmusic", 5), "id": "fav-1", "country": "NL"}
+    FakeHegel.search_results = {"radio": [favorite, _station("Qmusic", 2)]}
+    same = _details("Q sounds better with you", 128000)
+    FakeHegel.raw["airable:fav/qmusic"] = same
+    _raw(2, same)
+    await _setup(hass, config_entry)
+    assert [item["title"] for item in await _search(hass, "qmusic")] == ["Qmusic (NL)", "Qmusic"]
+
+
+@needs_search
+async def test_the_best_bitrate_of_the_same_station_comes_first(hass: HomeAssistant, fake_hegel, config_entry) -> None:
+    FakeHegel.search_results = {"radio": [_station("Radio X", 1), _station("Joe", 2), _station("Radio X", 3)]}
+    _raw(1, _details("Rock", 128000, 48000))
+    _raw(3, _details("Rock", 320000))
+    await _setup(hass, config_entry)
+    found = await _search(hass, "zzz")
+    assert [item["title"] for item in found] == ["Radio X (320 kbps)", "Joe", "Radio X (128 kbps)"]
+    assert found[0]["media_content_id"].endswith("/radio/3")
+
+
+@needs_search
+async def test_a_higher_bitrate_abroad_does_not_pass_the_own_country(
+    hass: HomeAssistant, fake_hegel, config_entry
+) -> None:
+    """Two stations of the own country are ordered by bitrate; the one from elsewhere stays behind them."""
+    FakeHegel.search_results = {
+        "radio": [
+            {**_station("Radio X", 1), "country": "NL"},
+            {**_station("Radio X", 2), "country": "NL"},
+            _station("Radio X", 3),
+        ]
+    }
+    _raw(1, _details("Hits", 96000))
+    _raw(2, _details("Rock", 192000))
+    _raw(3, _details("Hits", 320000))
+    await _setup(hass, config_entry)
+    found = [item["media_content_id"].rsplit("/", 1)[-1] for item in await _search(hass, "zzz")]
+    assert found == ["2", "1", "3"]
+
+
+@needs_search
+async def test_the_favorite_stays_first_also_with_a_lower_bitrate(
+    hass: HomeAssistant, fake_hegel, config_entry
+) -> None:
+    FakeHegel.search_results = {"radio": [_station("Qmusic", 2)]}
+    FakeHegel.raw["airable:fav/qmusic"] = _details("Q", 64000)
+    _raw(2, _details("Q", 320000))
+    await _setup(hass, config_entry)
+    assert (await _search(hass, "qmusic"))[0]["media_content_id"] == "airable:fav/qmusic"
+
+
+@needs_search
+async def test_slow_details_are_not_waited_for(hass: HomeAssistant, fake_hegel, config_entry, monkeypatch) -> None:
+    """The stations that did answer are told apart; the group with the slow one keeps its names and order."""
+    from custom_components.hegel_connect import media_player
+
+    FakeHegel.search_results = {
+        "radio": [_station("Radio X", 1), _station("Radio X", 2), _station("Radio Y", 3), _station("Radio Y", 4)]
+    }
+    await _setup(hass, config_entry)
+
+    async def get_raw(self, path: str, roles: str = "@all") -> dict:
+        number = int(path.rsplit("/", 1)[-1])
+        if number == 2:
+            await asyncio.sleep(30)
+        return _details(f"Slogan {number}", 128000)
+
+    monkeypatch.setattr(FakeHegel, "get_raw", get_raw)
+    monkeypatch.setattr(media_player, "_DETAIL_TIMEOUT", 0.05)
+    async with asyncio.timeout(5):
+        titles = [item["title"] for item in await _search(hass, "zzz")]
+    assert titles == ["Radio X", "Radio X", "Radio Y (Slogan 3)", "Radio Y (Slogan 4)"]
+
+
+@needs_search
+async def test_at_most_four_details_at_once_and_no_station_twice(
+    hass: HomeAssistant, fake_hegel, config_entry, monkeypatch
+) -> None:
+    FakeHegel.search_results = {"radio": [_station("Radio X", number) for number in range(9)]}
+    await _setup(hass, config_entry)
+    busy, most, reads = 0, 0, []
+
+    async def get_raw(self, path: str, roles: str = "@all") -> dict:
+        nonlocal busy, most
+        reads.append(path)
+        busy += 1
+        most = max(most, busy)
+        await asyncio.sleep(0)
+        busy -= 1
+        return _details("", 128000)
+
+    monkeypatch.setattr(FakeHegel, "get_raw", get_raw)
+    await _search(hass, "zzz")
+    assert most == 4
+    assert len(reads) == len(set(reads)) == 9
+
+
+async def test_the_recorded_classic_fm_keeps_the_order_of_the_amplifier() -> None:
+    """The UK station (128 kbps) stays before the one in Bulgaria (256 kbps): another station, not a better one."""
+    from pathlib import Path
+
+    from custom_components.hegel_connect.media_player import _best_first
+
+    recorded = json.loads((Path(__file__).parent / "fixtures" / "h150_radio_search.json").read_text(encoding="utf-8"))
+    stations = [
+        (
+            {"title": raw["title"], "path": path},
+            {
+                "slogan": raw["mediaData"]["metaData"].get("slogan"),
+                "bitrate": max(r["bitRate"] for r in raw["mediaData"]["resources"]) // 1000,
+                "country": None,
+            },
+        )
+        for path, raw in recorded["stations"].items()
+        if raw["title"] == "Classic FM"
+    ]
+    assert [detail["bitrate"] for _, detail in stations] == [128, 256, 128]
+    assert _best_first(stations) == stations

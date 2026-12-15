@@ -11,6 +11,7 @@ updates. Code lives in `custom_components/hegel_connect/`.
 | File | Role |
 | :---- | :---- |
 | `api.py` | Async HTTP client for the amplifier. No Home Assistant imports. |
+| `places.py` | Airable's number per country, for the radio search within a country. No Home Assistant imports. |
 | `coordinator.py` | Push listener (event queue), state, back-off, cached static data. |
 | `config_flow.py` | User setup, discovery (mDNS, SSDP, Cast), reconfigure, options. |
 | `entity.py` | Base entity (device info). |

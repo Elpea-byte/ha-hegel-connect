@@ -48,6 +48,7 @@ class FakeHegel:
         self.base_url = f"http://{url_host(host)}"
         self.calls: list[tuple] = []
         self.searches: list[tuple[str, str]] = []
+        self.search_countries: list[str | None] = []
         self.values = {path: snapshot_value(path) for path in FIXTURE["snap"]}
         self._events: asyncio.Queue = asyncio.Queue()
         self.track_titles: dict[str, str] = {}
@@ -163,9 +164,10 @@ class FakeHegel:
     # Search (internet radio and podcasts): rows per kind, or an error to raise.
     search_results: ClassVar[dict[str, Any]] = {}
 
-    async def search_airable(self, kind: str, query: str, limit: int = 20) -> list[dict]:
+    async def search_airable(self, kind: str, query: str, limit: int = 20, country: str | None = None) -> list[dict]:
         self._check()
         self.searches.append((kind, query))
+        self.search_countries.append(country)
         found = FakeHegel.search_results.get(kind, [])
         if isinstance(found, Exception):
             raise found

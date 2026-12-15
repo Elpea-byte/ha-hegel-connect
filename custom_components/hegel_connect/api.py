@@ -23,8 +23,12 @@ import logging
 import math
 import re
 from typing import Any, Literal, NoReturn
+import unicodedata
+from urllib.parse import quote_plus
 
 import aiohttp
+
+from .places import AIRABLE_PLACES
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -573,6 +577,9 @@ class PlayerData:
 
 # Rows of a search the amplifier gives at most per request.
 SEARCH_LIMIT = 20
+# The search within a country runs next to the normal search (0.1 to 1.1 s on an H150); a search never waits
+# longer for it than this, counted from its start.
+COUNTRY_TIMEOUT = 3.0
 
 # Player states in which something is really playing (or about to).
 ACTIVE_STATES = ("playing", "paused", "buffering", "transitioning")
@@ -734,6 +741,51 @@ def url_host(host: str) -> str:
     except ValueError:
         return host
     return f"[{host.replace('%', '%25')}]" if address.version == 6 else host
+
+
+def _result_rows(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """The rows of a search result, without the filter rows (by location, language and genre)."""
+    rows = data.get("rows")
+    return [
+        row
+        for row in (rows if isinstance(rows, list) else [])
+        if isinstance(row, dict) and row.get("path") and "/filter" not in str(row.get("id") or row["path"])
+    ]
+
+
+def _words(text: str) -> list[str]:
+    """The words of a name, without capitals, accents and punctuation ("Café 100%" -> cafe, 100)."""
+    plain = unicodedata.normalize("NFKD", text.casefold())
+    return re.findall(r"\w+", "".join(char for char in plain if not unicodedata.combining(char)))
+
+
+def _own_country_first(
+    rows: list[dict[str, Any]], own: list[dict[str, Any]], query: str, country: str
+) -> list[dict[str, Any]]:
+    """The stations of the own country that match the search first, then the rest in the amplifier's order.
+
+    Within a country the amplifier also gives stations that hardly match (seen on an H150: "Classic FM" in the
+    Netherlands starts with Beat FM). So only a station whose name is the search, and then those with it in
+    their name (whole words, in that order: "NPO Radio 2" for "Radio 2", not "Radio 202"), go first. The
+    others stay where the amplifier put them, or are left out.
+    """
+    wanted = _words(query)
+
+    def rank(row: dict[str, Any]) -> int | None:
+        words = _words(str(row["title"]))
+        if "".join(words) == "".join(wanted):
+            return 0
+        size = len(wanted)
+        return 1 if any(words[i : i + size] == wanted for i in range(len(words))) else None
+
+    own = [{**row, "country": country} for row in own]
+    first = [row for match in (0, 1) for row in own if wanted and rank(row) == match]
+    mine = {str(row.get("id") or row["path"]): row for row in own}
+    merged: dict[str, dict[str, Any]] = {}
+    for row in [*first, *rows]:
+        key = str(row.get("id") or row["path"])
+        merged.setdefault(key, mine.get(key, row))
+    return list(merged.values())
 
 
 class HegelClient:
@@ -1096,8 +1148,30 @@ class HegelClient:
             raise HegelError("The search gave no result list")
         return result
 
+    async def _country_rows(self, section: str, country: str, query: str, limit: int) -> list[dict[str, Any]]:
+        """The radio stations of one country that match a search; empty when that does not work (in time).
+
+        This is the "By Location" filter of a result list, with the number of the country filled in. It is
+        read like a folder: no form, so it can run next to a search.
+        """
+        place = AIRABLE_PLACES.get(country.strip().upper())
+        if place is None:
+            return []
+        path = f"{section}/filter\\?o\\={place}&q\\={quote_plus(query)}"
+        try:
+            async with asyncio.timeout(COUNTRY_TIMEOUT):
+                data = await self.get_rows(path, 0, max(limit, 1) - 1)
+        except (HegelError, TimeoutError) as err:
+            _LOGGER.debug("No stations of the own country (%s): %s", country, err)
+            return []
+        return [row for row in _result_rows(data) if row.get("title")]
+
     async def search_airable(
-        self, kind: Literal["radio", "podcast"], query: str, limit: int = SEARCH_LIMIT
+        self,
+        kind: Literal["radio", "podcast"],
+        query: str,
+        limit: int = SEARCH_LIMIT,
+        country: str | None = None,
     ) -> list[dict[str, Any]]:
         """Search internet radio (``kind`` "radio") or podcasts ("podcast"), as the web client does.
 
@@ -1107,6 +1181,11 @@ class HegelClient:
         The result rows are returned as the amplifier gives them, without the three filter rows
         (by location, language and genre) that start every list. At most ``limit`` rows (the
         amplifier gives 20 per request).
+
+        With a ``country`` (ISO 3166-1 alpha-2, such as "NL"; radio only) the stations of that country
+        whose name matches the search come first, and every row known to be from that country gets a
+        ``country`` key. An unknown country, or a country search that fails or takes too long, changes
+        nothing: the answer is then the normal search.
         """
         sections = {"radio": "radios", "podcast": "feeds"}
         if kind not in sections:
@@ -1126,6 +1205,20 @@ class HegelClient:
         )
         if not isinstance(base, str):
             raise HegelError(f"No {section} section found")
+        own: asyncio.Task[list[dict[str, Any]]] | None = None
+        if kind == "radio" and country:
+            own = asyncio.create_task(self._country_rows(base, country, query, limit))
+        try:
+            rows = await self._search_form(base, query, limit)
+            if own is not None and country:
+                rows = _own_country_first(rows, await own, query, country.strip().upper())
+        finally:
+            if own is not None:
+                own.cancel()  # the search failed or was cancelled; nothing happens when it is done
+        return rows[:limit]
+
+    async def _search_form(self, base: str, query: str, limit: int) -> list[dict[str, Any]]:
+        """The results of the search form of a section (see search_airable)."""
         async with self._search_lock:
             result = None
             if (known := self._search_forms.get(base)) is not None:
@@ -1143,13 +1236,7 @@ class HegelClient:
                     raise HegelError("The amplifier gave no search form")
                 result = await self._submit_search(redirect, query)
                 self._search_forms[base] = redirect
-            data = await self.get_rows(result, 0, max(limit, 1) - 1)
-        rows = [
-            row
-            for row in data.get("rows", [])
-            if isinstance(row, dict) and row.get("path") and "/filter" not in str(row.get("id") or row["path"])
-        ]
-        return rows[:limit]
+            return _result_rows(await self.get_rows(result, 0, max(limit, 1) - 1))
 
     # ------------------------------------------------------------------ push
 

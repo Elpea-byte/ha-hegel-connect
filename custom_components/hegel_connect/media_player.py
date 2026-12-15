@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Awaitable
 from datetime import datetime
 import ipaddress
+import logging
 import re
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
@@ -44,6 +45,8 @@ from .metadata import is_technical_marker, parse_radio_title
 
 if TYPE_CHECKING:
     from homeassistant.components.media_player.browse_media import SearchMedia, SearchMediaQuery
+
+_LOGGER = logging.getLogger(__name__)
 
 # Commands go one at a time to the amplifier; state comes from the coordinator (push).
 PARALLEL_UPDATES = 1
@@ -90,6 +93,9 @@ _PODCAST_CLASSES = {MediaClass.PODCAST, MediaClass.EPISODE}
 _RADIO_CLASSES = {MediaClass.CHANNEL, MediaClass.MUSIC}
 # At most this many groups of stations with the same name are read to tell them apart (one read per station).
 _DUPLICATE_GROUPS = 4
+# Those reads: this many at once, and all together at most this long (about 0.5 s for four on an H150).
+_DETAIL_READS = 4
+_DETAIL_TIMEOUT = 2.5
 # Airable marks podcasts, their episode lists and episodes with this service id.
 _PODCAST_SERVICE = "airablePodcasts"
 # Airable paths of a podcast (".../feed/<id>"), its episode list and its episodes (".../feed.episode/<id>").
@@ -517,23 +523,29 @@ class HegelMediaPlayer(HegelEntity, MediaPlayerEntity):
     async def _search_radio(self, text: str) -> list[BrowseMedia]:
         """Matching radio favorites first, then the stations the amplifier finds (raises _SearchPartial)."""
         # The favorites that match come first (Assist plays the first result: "play Qmusic" then starts the
-        # favorite), then everything the amplifier finds in all radio, without the favorites twice.
+        # favorite), then the matching stations of the country set in Home Assistant, then everything else the
+        # amplifier finds in all radio, without the favorites twice.
         needle = text.strip().casefold()
         favorites = [
             fav for fav in self.coordinator.favorites if needle and fav["title"] and needle in fav["title"].casefold()
         ]
         known = {fav["id"] for fav in favorites if fav["id"]}
         rows: list[dict[str, Any]] = []
+        countries: dict[Any, Any] = {}
         error: HegelError | None = None
         try:
-            found = await self.coordinator.client.search_airable("radio", text)
+            found = await self.coordinator.client.search_airable("radio", text, country=self.hass.config.country)
         except HegelError as err:
             error = err
         else:
-            rows = [row for row in found if isinstance(row, dict) and row.get("id") not in known]
+            countries = {row["id"]: row.get("country") for row in found if isinstance(row.get("id"), str)}
+            rows = [row for row in found if row.get("id") not in known]
         # Told apart together: a favorite can have the same name as a station the search finds.
-        favorite_rows = [{"title": str(fav["title"]), "path": str(fav["path"])} for fav in favorites]
-        labelled = await self._tell_apart(favorite_rows + rows)
+        favorite_rows = [
+            {"title": str(fav["title"]), "path": str(fav["path"]), "country": countries.get(fav["id"])}
+            for fav in favorites
+        ]
+        labelled = await self._tell_apart(favorite_rows + rows, fixed=len(favorite_rows))
         favorite_rows, rows = labelled[: len(favorite_rows)], labelled[len(favorite_rows) :]
         results: list[BrowseMedia] = [
             BrowseMedia(
@@ -554,32 +566,57 @@ class HegelMediaPlayer(HegelEntity, MediaPlayerEntity):
                 results.append(item)
         return results
 
-    async def _tell_apart(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Stations with the same name in one search get what tells them apart, in brackets.
+    async def _tell_apart(self, rows: list[dict[str, Any]], fixed: int = 0) -> list[dict[str, Any]]:
+        """Stations with the same name in one search: the best bitrate first, and what tells them apart.
 
         A search row has nothing but the name (seen on an H150: two "Classic FM" and two "Qmusic"), so the
-        station itself is read: its slogan, or else its best bitrate, whichever differs between the stations
-        with that name. Where neither differs (Qmusic in the Netherlands and in Belgium on an H150), the names
-        stay as they are. Names that occur once are not touched.
+        station itself is read: its slogan, or else its best bitrate, or else its country, whichever differs
+        between the stations with that name, comes after the name in brackets. Where nothing differs, the
+        names stay as they are. Names that occur once are not touched. The first ``fixed`` rows (the
+        favorites) keep their place.
         """
         groups: dict[str, list[int]] = {}
         for index, row in enumerate(rows):
             if isinstance(row.get("title"), str) and row.get("path"):
                 groups.setdefault(row["title"].strip().casefold(), []).append(index)
-        duplicates = [indexes for indexes in groups.values() if len(indexes) > 1]
+        duplicates = [indexes for indexes in groups.values() if len(indexes) > 1][:_DUPLICATE_GROUPS]
         if not duplicates:
             return rows
+        known = await self._read_stations([rows[i]["path"] for indexes in duplicates for i in indexes])
         rows = list(rows)
-        for indexes in duplicates[:_DUPLICATE_GROUPS]:
-            try:
-                # At once, so a slow amplifier costs one wait, not one per station.
-                details = await asyncio.gather(*(self._station_details(rows[i]["path"]) for i in indexes))
-            except HegelConnectionError:
-                return rows  # the amplifier stopped answering: the names as they are, no more waits
-            for i, label in zip(indexes, _labels(details), strict=True):
-                if label:
-                    rows[i] = {**rows[i], "title": f"{rows[i]['title']} ({label})"}
+        for indexes in duplicates:
+            if any(rows[i]["path"] not in known for i in indexes):
+                continue  # no answer, or not in time: these names stay as they are
+            stations = [(rows[i], {**known[rows[i]["path"]], "country": rows[i].get("country")}) for i in indexes]
+            keep = sum(i < fixed for i in indexes)
+            stations = stations[:keep] + _best_first(stations[keep:])
+            labels = _labels([detail for _, detail in stations])
+            for i, (row, _), label in zip(indexes, stations, labels, strict=True):
+                rows[i] = {**row, "title": f"{row['title']} ({label})"} if label else row
         return rows
+
+    async def _read_stations(self, paths: list[str]) -> dict[str, dict[str, Any]]:
+        """The details of stations by path: a few at once, without those that did not answer in time."""
+        found: dict[str, dict[str, Any]] = {}
+        at_once = asyncio.Semaphore(_DETAIL_READS)
+        gone = False
+
+        async def read(path: str) -> None:
+            nonlocal gone
+            async with at_once:
+                if gone:
+                    return  # the amplifier stopped answering: no more waits
+                try:
+                    found[path] = await self._station_details(path)
+                except HegelConnectionError:
+                    gone = True
+
+        try:
+            async with asyncio.timeout(_DETAIL_TIMEOUT):
+                await asyncio.gather(*(read(path) for path in dict.fromkeys(paths)))
+        except TimeoutError:
+            _LOGGER.debug("Not all stations with the same name answered in time")
+        return found
 
     async def _station_details(self, path: str) -> dict[str, Any]:
         """Slogan and best bitrate (kbit/s) of a station, as the amplifier reports them; empty when unknown."""
@@ -739,13 +776,34 @@ class HegelMediaPlayer(HegelEntity, MediaPlayerEntity):
         return folder, rows
 
 
+def _best_first(stations: list[tuple[dict[str, Any], dict[str, Any]]]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Stations with one name, the highest bitrate first where they are the same station.
+
+    The same station: both from the own country, or with the same slogan. The same name alone does not say
+    so: seen on an H150, "Classic FM" is a station in the UK (128 kbps), one in Bulgaria (256 kbps) and one in
+    France. Those stay in the amplifier's order, so the bitrate never puts another station in front.
+    """
+    places: dict[Any, list[int]] = {}
+    for index, (_, detail) in enumerate(stations):
+        if detail["country"] or detail.get("slogan"):
+            key = ("country", detail["country"]) if detail["country"] else ("slogan", detail["slogan"])
+            places.setdefault(key, []).append(index)
+    ordered = list(stations)
+    for indexes in places.values():
+        best = sorted((stations[i] for i in indexes), key=lambda station: -(station[1].get("bitrate") or 0))
+        for i, station in zip(indexes, best, strict=True):
+            ordered[i] = station
+    return ordered
+
+
 def _labels(details: list[dict[str, Any]]) -> list[str | None]:
-    """What tells each of the stations with one name apart: its slogan, or else its bitrate.
+    """What tells each of the stations with one name apart: its slogan, or else its bitrate, or else its country.
 
     The slogan is used when the slogans differ; a station without one then gets its bitrate, if no other
     station without a slogan has the same (seen on an H150: three Classic FM, one without a slogan; those
     with a slogan are told apart by it already). When the slogans are all the same, the bitrates are used
-    if they differ. Otherwise no labels.
+    if they differ. When those are the same too, a station from the own country gets its country (Qmusic in the
+    Netherlands and in Belgium on an H150). Otherwise no labels.
     """
     slogans = [detail.get("slogan") for detail in details]
     rates = [detail.get("bitrate") for detail in details]
@@ -757,7 +815,8 @@ def _labels(details: list[dict[str, Any]]) -> list[str | None]:
         ]
     if len(set(rates)) > 1:
         return [f"{rate} kbps" if rate else None for rate in rates]
-    return [None] * len(details)
+    countries = [detail.get("country") for detail in details]
+    return countries if len(set(countries)) > 1 else [None] * len(details)
 
 
 class _SearchPartial(Exception):
