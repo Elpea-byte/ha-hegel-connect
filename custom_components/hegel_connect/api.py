@@ -1220,8 +1220,9 @@ class HegelClient:
     async def _search_rows(self, base: str, query: str, limit: int) -> list[dict[str, Any]]:
         """The results of a search in a section, read directly, or else through the search form.
 
-        The path is the one the form gives on an H150. A search that finds nothing still has the three
-        filter rows there, so a list without any row means that this way does not work.
+        The path is the one the form gives on an H150. An empty list is an answer: nothing was found. The
+        form is only used when the amplifier refuses the path, or answers with something that is no list
+        (an H150 points to a form, with ``rowsRedirect``, when it does not understand the search path).
         """
         path = f"{base}/search\\?q\\={quote(query, safe='')}"
         try:
@@ -1231,7 +1232,7 @@ class HegelClient:
         except HegelError as err:
             _LOGGER.debug("No direct search results, using the search form: %s", err)
         else:
-            if data.get("rows"):
+            if isinstance(data.get("rows"), list) and not data.get("rowsRedirect"):
                 return _result_rows(data)
         return await self._search_form(base, query, limit)
 

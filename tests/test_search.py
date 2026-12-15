@@ -30,8 +30,8 @@ SECTIONS = {
 
 
 RADIOS_ONLY = {"rows": [{"path": f"airable:{HOST}/airable/radios"}]}
-# An amplifier that does not give the results directly: the client then uses the search form.
-NO_LIST: dict[str, Any] = {"rows": []}
+# An amplifier that points to a form instead of giving the results directly: the client then uses the form.
+NO_LIST: dict[str, Any] = {"rowsRedirect": "airable:form9", "rows": []}
 
 
 def _station(title: str, number: int) -> dict[str, Any]:
@@ -349,9 +349,10 @@ async def test_the_results_are_read_directly_without_a_form() -> None:
     }
 
 
-async def test_nothing_found_does_not_try_the_form() -> None:
-    """Seen on an H150: a search without results still has the three filter rows."""
-    session = _Replies([RADIOS_ONLY, {"rowsCount": 3, "rows": _filters()}])
+@pytest.mark.parametrize("rows", [[], _filters()])
+async def test_nothing_found_does_not_try_the_form(rows: list[Any]) -> None:
+    """An empty list is an answer (an H150 still gives the three filter rows when nothing is found)."""
+    session = _Replies([RADIOS_ONLY, {"rowsCount": len(rows), "rows": rows}])
     assert await HegelClient("192.0.2.10", session).search_airable("radio", "zzzzqq") == []  # type: ignore[arg-type]
     assert len(session.asked) == 2
 

@@ -68,7 +68,7 @@ coverage report --include="custom_components/hegel_connect/config_flow.py" --fai
 
 - Open pull requests against `dev`; `main` only receives tested code from `dev`.
 - Add an entry under *Unreleased* in `CHANGELOG.md` for user-visible changes.
-- Keep `api.py` free of Home Assistant imports.
+- Keep `api.py`, `metadata.py` and `places.py` free of Home Assistant imports (`tests/test_library_split.py` checks it). They are the same files as in the library `hegel-connect-client`, except for the docstring at the top of the module: a change goes into both, with its test (`test_search.py`, `test_search_country.py`, `test_client.py`, `test_client_hardening.py`, `test_metadata.py` and the fixtures), until the integration uses the library. What needs Home Assistant (the country setting, telling stations apart) stays in `media_player.py`.
 - Never commit IP addresses, serial numbers, unique ids or other personal data, also not in test fixtures.
 - User-facing text goes through `strings.json` and all files in `translations/` (en, nl, nb, de, fr, es); `tests/test_translations.py` checks they match.
 - Errors shown to users are translated (`translation_domain`/`translation_key`); wrong user input raises `ServiceValidationError`.
