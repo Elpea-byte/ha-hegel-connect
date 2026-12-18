@@ -11,7 +11,7 @@ The amplifier reports per service which controls work; Hegel Connect follows it,
 | Media server (UPnP/DLNA, e.g. FLAC from a NAS) | Codec, bit depth, sample rate, bitrate | Yes (tested) | Offered (not tested yet) | Yes (tested) | Yes (tested, also follows changes made in the Hegel app) |
 | TIDAL / Qobuz Connect | Not tested yet | Not tested yet | Offered (not tested yet) | Not tested yet | Not tested yet |
 | AirPlay (e.g. Apple Music) | AirPlay's own label, like the Hegel web client (not tested yet) | Not tested yet | Offered (not tested yet) | Not tested yet | Not tested yet |
-| Google Cast (e.g. YouTube Music) | Not tested yet | Not tested yet | Offered (not tested yet) | Not tested yet | Not tested yet |
+| Google Cast (e.g. YouTube Music) | Not tested from an app yet. Cast from Home Assistant (tried on an H150): the title, artist and album sent along, no format (the amplifier shows Cast's receiver) | Not tested yet | Offered (not tested yet) | Not tested yet | Not tested yet |
 
 With Spotify Connect, *play* after *pause* uses Spotify's own resume action; on the H150 a plain play command was refused there and stopped the session. Other services resume the way the Hegel web client does.
 

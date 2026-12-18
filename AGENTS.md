@@ -76,6 +76,6 @@ coverage report --include="custom_components/hegel_connect/config_flow.py" --fai
 - Optional features are off by default: a new setting or entity must not change anything for existing setups (see the volume-per-input entities, disabled until enabled).
 - The user may give an input an own name in the options. Code and blueprints must keep working with the amplifier's own names (`source_name_for`), and must not compare with the shown name.
 - The maximum volume always applies to volumes that Home Assistant sets, and inputs with fixed volume are never given a volume.
-- Blueprints: English text, `source_url` pointing at the file on `main`, a `homeassistant: min_version`, entity selectors filtered on `integration: hegel_connect`. A new or renamed blueprint needs its inputs in `tests/test_blueprints.py` and a My Home Assistant import button in the README (the test checks both).
+- Blueprints: English text, `source_url` pointing at the file on `main`, a `homeassistant: min_version`, entity selectors filtered on `integration: hegel_connect`. A new or renamed blueprint needs its inputs in `tests/test_blueprints.py` and a My Home Assistant import button in `docs/blueprints.md`, which the README links to (the test checks both).
 - Changes to the entities or attributes the Home Assistant dashboards rely on are breaking: say so in the CHANGELOG.
 - Local reports and notes (`Testverslag-*.md`, `Release-*.md`, `CLAUDE.local.md`) are not committed.

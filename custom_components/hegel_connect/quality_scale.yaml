@@ -11,8 +11,9 @@ rules:
     status: done
     comment: >-
       Local push (event queue). Two things are re-read on a timer, only while connected: the radio favorites list
-      (every 6 hours), and the auto-standby setting when its optional select is enabled (every
-      15 minutes; the amplifier does not report a change of it; it is also read when the connection returns).
+      (every 6 hours), and the auto-standby setting when its optional select is enabled (every 15 minutes, and
+      when the connection returns). A change of auto standby is pushed by the amplifier (seen on an H150) and
+      shown at once; the timed read is a fallback and reads the choices.
   brands: done
   common-modules:
     status: done
@@ -23,7 +24,7 @@ rules:
   config-flow: done
   dependency-transparency:
     status: todo
-    comment: The client lives in api.py (no Home Assistant imports). Before a core submission it moves to its own PyPI library, released from CI.
+    comment: The client lives in api.py (no Home Assistant imports). In 0.9 it moves to its own PyPI library, released from CI.
   docs-actions:
     status: exempt
     comment: No custom actions.
@@ -39,7 +40,7 @@ rules:
   test-before-configure: done
   test-before-setup:
     status: done
-    comment: Setup fails (retry) when the amplifier cannot be reached, unless a saved copy of its inputs exists (amplifier switched off at the mains); it then starts as unavailable/off and connects when it is back.
+    comment: Setup fails (retry) when the amplifier cannot be reached, unless a saved copy of its inputs exists (amplifier switched off at the mains); it then starts as unavailable and connects when it is back.
   unique-config-entry: done
 
   # Silver
@@ -48,12 +49,14 @@ rules:
   docs-configuration-parameters: done
   docs-installation-parameters: done
   entity-unavailable:
-    status: todo
+    status: done
     comment: >-
-      Known gap, planned for 0.8 as a breaking change (see docs/ROADMAP.md): when the amplifier
-      cannot be reached (switched off at the mains, unplugged) the media player shows "off"
-      instead of "unavailable". The network binary sensor tells standby and unreachable apart.
-      Only the optional auto-standby select is already unavailable while not connected.
+      Since 0.8: while the amplifier does not answer at all, the entities that need it (media
+      player, stream sensors, fixed volume, radio favorite select, auto standby) are unavailable.
+      Standby still answers and stays "off". Available on purpose: the network sensor (it reports
+      the loss), the saved favorites list, the settings kept in Home Assistant (maximum volume,
+      start volumes, remember volume) and the now-playing event (a return from unavailable would
+      look like a new event).
   integration-owner: done
   log-when-unavailable: done
   parallel-updates: done
@@ -61,8 +64,11 @@ rules:
     status: exempt
     comment: The amplifier's local API has no authentication.
   test-coverage:
-    status: todo
-    comment: 87% measured on dev, and the CI floor in pyproject.toml is 87% too (config_flow.py must stay at 100%). The HTTP client in api.py is still mostly tested through a fake amplifier; client tests against recorded responses come next, towards 95% (ROADMAP 0.8).
+    status: done
+    comment: >-
+      96.8% of lines and branches together, measured on dev for 0.8; the CI floor in pyproject.toml is 95%
+      and config_flow.py must stay at 100%. The HTTP client (api.py, 98%) is tested method by method
+      against answers in the shape an H150 gives (tests/test_client.py, tests/test_api.py).
 
   # Gold
   devices: done
@@ -93,8 +99,11 @@ rules:
   icon-translations: done
   reconfiguration-flow: done
   repair-issues:
-    status: exempt
-    comment: No situation needs a repair; setup points owners of IP-control models to the built-in integration.
+    status: done
+    comment: >-
+      An issue when the amplifier has not answered for 24 hours (not fixable from Home Assistant: power,
+      network or address); it goes away by itself when the amplifier answers again. An unsupported model needs
+      none: setup refuses it and points owners of IP-control models to the built-in integration.
   stale-devices:
     status: exempt
     comment: One config entry is one amplifier; removing the entry removes the device.

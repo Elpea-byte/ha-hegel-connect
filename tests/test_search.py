@@ -53,6 +53,15 @@ def _feed(title: str, number: int) -> dict[str, Any]:
     }
 
 
+def _podcast(title: str, number: int) -> dict[str, Any]:
+    """A podcast as a search answers it on an H150 (feed folder, Airable's podcast service)."""
+    return {
+        **_feed(title, number),
+        "containerType": "none",
+        "mediaData": {"metaData": {"serviceID": "airablePodcasts"}},
+    }
+
+
 async def _setup(hass: HomeAssistant, config_entry) -> None:
     config_entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(config_entry.entry_id)
@@ -114,7 +123,7 @@ async def test_a_found_station_starts_like_a_favorite(hass: HomeAssistant, fake_
 
 @pytest.mark.parametrize("filter_classes", [["channel"], ["music"], ["podcast", "channel"]])
 @needs_search
-async def test_a_filter_for_anything_but_podcasts_still_searches_radio(
+async def test_a_filter_for_stations_searches_radio(
     hass: HomeAssistant, fake_hegel, config_entry, filter_classes: list[str]
 ) -> None:
     FakeHegel.search_results = {"radio": [_station("A", 1)]}
@@ -122,12 +131,64 @@ async def test_a_filter_for_anything_but_podcasts_still_searches_radio(
     assert len(await _search(hass, "x", media_filter_classes=filter_classes)) == 1
 
 
+@pytest.mark.parametrize("filter_classes", [["album"], ["artist"], ["track"]])
 @needs_search
-async def test_podcasts_alone_are_not_searched_yet(hass: HomeAssistant, fake_hegel, config_entry) -> None:
-    FakeHegel.search_results = {"radio": [_station("A", 1)]}
+async def test_a_filter_the_amplifier_cannot_search_finds_nothing(
+    hass: HomeAssistant, fake_hegel, config_entry, filter_classes: list[str]
+) -> None:
+    """Asking to play the album X must not start a radio station called X."""
+    FakeHegel.search_results = {"radio": [_station("A", 1)], "podcast": [_podcast("B", 2)]}
     await _setup(hass, config_entry)
-    assert await _search(hass, "x", media_filter_classes=["podcast"]) == []
+    assert await _search(hass, "x", media_filter_classes=filter_classes) == []
     assert fake_hegel[-1].searches == []
+
+
+@pytest.mark.parametrize("filter_classes", [["podcast"], ["episode"], ["podcast", "episode"]])
+@needs_search
+async def test_a_podcast_filter_searches_podcasts_only(
+    hass: HomeAssistant, fake_hegel, config_entry, filter_classes: list[str]
+) -> None:
+    FakeHegel.search_results = {"radio": [_station("A", 1)], "podcast": [_podcast("Nieuwsweekend", 7)]}
+    await _setup(hass, config_entry)
+    result = await _search(hass, "nieuws", media_filter_classes=filter_classes)
+    assert [(item["title"], item["media_class"]) for item in result] == [("Nieuwsweekend", "podcast")]
+    podcast = result[0]
+    assert podcast["can_expand"] and not podcast["can_play"]  # open it to pick an episode
+    assert podcast["media_content_id"] == f"airable:{HOST}/id/airable/feed/7"
+    assert fake_hegel[-1].searches == [("podcast", "nieuws")]
+
+
+@needs_search
+async def test_radio_and_podcasts_together_put_radio_first(hass: HomeAssistant, fake_hegel, config_entry) -> None:
+    FakeHegel.search_results = {"radio": [_station("NPO Radio 1", 1)], "podcast": [_podcast("NOS Nieuws", 2)]}
+    await _setup(hass, config_entry)
+    result = await _search(hass, "nos", media_filter_classes=["channel", "podcast"])
+    assert [item["media_class"] for item in result] == ["channel", "podcast"]
+
+
+@needs_search
+async def test_without_a_filter_only_radio_is_searched(hass: HomeAssistant, fake_hegel, config_entry) -> None:
+    """Assist plays the first result: "play Qmusic" must stay a station, not a podcast."""
+    FakeHegel.search_results = {"radio": [_station("A", 1)], "podcast": [_podcast("B", 2)]}
+    await _setup(hass, config_entry)
+    assert [item["title"] for item in await _search(hass, "x")] == ["A"]
+    assert fake_hegel[-1].searches == [("radio", "x")]
+
+
+@needs_search
+async def test_a_failing_podcast_search_keeps_the_stations(hass: HomeAssistant, fake_hegel, config_entry) -> None:
+    FakeHegel.search_results = {"radio": [_station("A", 1)], "podcast": HegelError("form gone")}
+    await _setup(hass, config_entry)
+    result = await _search(hass, "x", media_filter_classes=["channel", "podcast"])
+    assert [item["title"] for item in result] == ["A"]
+
+
+@needs_search
+async def test_both_searches_failing_is_an_error(hass: HomeAssistant, fake_hegel, config_entry) -> None:
+    FakeHegel.search_results = {"radio": HegelError("a"), "podcast": HegelError("b")}
+    await _setup(hass, config_entry)
+    with pytest.raises(HomeAssistantError):
+        await _search(hass, "zzz", media_filter_classes=["channel", "podcast"])
 
 
 @needs_search
@@ -270,7 +331,7 @@ async def test_the_client_follows_the_form_like_the_web_client() -> None:
 
 
 async def test_the_client_can_search_podcasts_too() -> None:
-    """The client is ready for podcasts (planned for a later version); the integration does not use it yet."""
+    """The client searches podcasts the same way as radio (only the kind differs)."""
     session = _Replies(
         [
             {
@@ -382,3 +443,159 @@ def test_the_search_node_is_not_shown_in_the_browser() -> None:
     search = {"title": "Search", "type": "container", "path": f"airable:{HOST}/airable/radios/search"}
     assert _child(search, "airable:", 0, {}) is None
     assert _child(_station("Qmusic", 1), "airable:", 0, {}) is not None
+
+
+# ------------------------------------------------------------------ stations with the same name (0.8)
+
+
+def _details(slogan: str, *rates: int) -> dict[str, Any]:
+    """getData of a station as an H150 answers it (slogan and resources, other keys left out)."""
+    return {
+        "type": "container",
+        "mediaData": {
+            "metaData": {"radioStation": True, "slogan": slogan},
+            "resources": [{"mimeType": "audio/mpeg", "bitRate": rate} for rate in rates],
+        },
+    }
+
+
+def _raw(number: int, details: dict[str, Any]) -> None:
+    FakeHegel.raw[f"airable:{HOST}/id/airable/radio/{number}"] = details
+
+
+@needs_search
+async def test_stations_with_the_same_name_get_their_slogan(hass: HomeAssistant, fake_hegel, config_entry) -> None:
+    """Seen on an H150: three "Classic FM" with different slogans (one empty)."""
+    FakeHegel.search_results = {
+        "radio": [_station("Classic FM", 1), _station("Classic FM", 2), _station("Classic FM", 3), _station("Joe", 4)]
+    }
+    _raw(1, _details("The World's Greatest Music", 128000, 48000))
+    _raw(2, _details("", 256000))
+    _raw(3, _details("Toute la musique classique", 128000, 64000))
+    await _setup(hass, config_entry)
+    assert [item["title"] for item in await _search(hass, "classic")] == [
+        "Classic FM (The World's Greatest Music)",
+        "Classic FM (256 kbps)",  # no slogan: its bitrate, which no other Classic FM has (seen on an H150)
+        "Classic FM (Toute la musique classique)",
+        "Joe",
+    ]
+
+
+@needs_search
+async def test_the_same_slogan_uses_the_bitrate(hass: HomeAssistant, fake_hegel, config_entry) -> None:
+    FakeHegel.search_results = {"radio": [_station("Radio X", 1), _station("Radio X", 2)]}
+    _raw(1, _details("Rock", 128000, 48000))
+    _raw(2, _details("Rock", 320000))
+    await _setup(hass, config_entry)
+    assert [item["title"] for item in await _search(hass, "x")] == ["Radio X (128 kbps)", "Radio X (320 kbps)"]
+
+
+@needs_search
+async def test_stations_that_report_the_same_stay_as_they_are(hass: HomeAssistant, fake_hegel, config_entry) -> None:
+    """Seen on an H150: Qmusic in the Netherlands and in Belgium have the same slogan and bitrates."""
+    FakeHegel.search_results = {"radio": [_station("Qmusic", 1), _station("Qmusic", 2)]}
+    _raw(1, _details("Q sounds better with you", 128000, 96000))
+    _raw(2, _details("Q sounds better with you", 128000, 96000))
+    await _setup(hass, config_entry)
+    assert [item["title"] for item in await _search(hass, "be")] == ["Qmusic", "Qmusic"]
+
+
+@needs_search
+async def test_unique_names_are_not_read_or_changed(hass: HomeAssistant, fake_hegel, config_entry, monkeypatch) -> None:
+    FakeHegel.search_results = {"radio": [_station("Sublime", 1), _station("Joe", 2)]}
+    reads: list[str] = []
+
+    async def get_raw(self, path: str, roles: str = "@all") -> dict:
+        reads.append(path)
+        return {}
+
+    await _setup(hass, config_entry)
+    monkeypatch.setattr(FakeHegel, "get_raw", get_raw)
+    assert [item["title"] for item in await _search(hass, "xyz")] == ["Sublime", "Joe"]
+    assert reads == []
+
+
+@needs_search
+async def test_a_favorite_with_the_same_name_is_told_apart_too(hass: HomeAssistant, fake_hegel, config_entry) -> None:
+    """Classic FM (one country) as a favorite, another Classic FM in the search: both get their slogan."""
+    FakeHegel.search_results = {"radio": [_station("Classic FM", 2)]}
+    _raw(2, _details("Toute la musique classique", 128000))
+    FakeHegel.raw["airable:fav/classic"] = _details("The World's Greatest Music", 128000)
+
+    async def favorites(self) -> list[dict]:
+        return [{"title": "Classic FM", "path": "airable:fav/classic", "id": "fav-classic", "icon": None}]
+
+    from unittest.mock import patch
+
+    with patch.object(FakeHegel, "favorites", favorites):
+        await _setup(hass, config_entry)
+        titles = [item["title"] for item in await _search(hass, "classic")]
+    assert titles == ["Classic FM (The World's Greatest Music)", "Classic FM (Toute la musique classique)"]
+
+
+@needs_search
+async def test_no_answer_while_telling_apart_keeps_the_names_without_more_waits(
+    hass: HomeAssistant, fake_hegel, config_entry, monkeypatch
+) -> None:
+    from custom_components.hegel_connect.api import HegelConnectionError
+
+    FakeHegel.search_results = {"radio": [_station("Radio X", 1), _station("Radio X", 2), _station("Radio Y", 3)]}
+    reads: list[str] = []
+
+    async def gone(self, path: str, roles: str = "@all") -> dict:
+        reads.append(path)
+        raise HegelConnectionError("no answer (TimeoutError)")
+
+    await _setup(hass, config_entry)
+    monkeypatch.setattr(FakeHegel, "get_raw", gone)
+    assert [item["title"] for item in await _search(hass, "zzz")] == ["Radio X", "Radio X", "Radio Y"]
+    assert len(reads) == 2  # both at once, nothing after the amplifier stopped answering
+
+
+@needs_search
+async def test_the_bitrate_is_rounded(hass: HomeAssistant, fake_hegel, config_entry) -> None:
+    FakeHegel.search_results = {"radio": [_station("Radio X", 1), _station("Radio X", 2)]}
+    _raw(1, _details("", 127999))
+    _raw(2, _details("", 256000))
+    await _setup(hass, config_entry)
+    assert [item["title"] for item in await _search(hass, "zzz")] == ["Radio X (128 kbps)", "Radio X (256 kbps)"]
+
+
+@needs_search
+async def test_a_station_without_a_slogan_gets_its_bitrate_also_when_one_with_a_slogan_has_it(
+    hass: HomeAssistant, fake_hegel, config_entry
+) -> None:
+    FakeHegel.search_results = {"radio": [_station("Name", 1), _station("Name", 2), _station("Name", 3)]}
+    _raw(1, _details("Slogan A", 128000))
+    _raw(2, _details("", 128000))
+    _raw(3, _details("Slogan B", 192000))
+    await _setup(hass, config_entry)
+    assert [item["title"] for item in await _search(hass, "zzz")] == [
+        "Name (Slogan A)",
+        "Name (128 kbps)",
+        "Name (Slogan B)",
+    ]
+
+
+async def test_the_reused_form_on_a_gone_amplifier_is_not_replaced() -> None:
+    """No new search form while the amplifier does not answer: it would not help, and every form stays."""
+    from custom_components.hegel_connect.api import HegelConnectionError
+
+    client = HegelClient("192.0.2.10", None)  # type: ignore[arg-type]
+    calls: list[str] = []
+
+    async def get_rows(path: str, start: int = 0, count: int = 50) -> dict:
+        calls.append(f"rows {path}")
+        return {"rows": [{"path": "airable:x/radios", "title": "Radio"}]}
+
+    async def submit(form: str, query: str) -> str:
+        calls.append(f"submit {form}")
+        raise HegelConnectionError("no answer")
+
+    client.get_rows = get_rows  # type: ignore[method-assign]
+    client._submit_search = submit  # type: ignore[method-assign]
+    client._search_forms["airable:x/radios"] = "airable:form1"
+    with pytest.raises(HegelConnectionError):
+        await client.search_airable("radio", "qmusic")
+    assert calls == ["rows airable:", "submit airable:form1"]
+    assert client._search_forms == {"airable:x/radios": "airable:form1"}

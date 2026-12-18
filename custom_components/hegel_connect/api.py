@@ -63,6 +63,8 @@ EVENT_PATHS: tuple[str, ...] = (
     PATH_VOLUME_TYPE,
     PATH_PLAYER,
     PATH_PLAY_MODE,
+    # Auto standby: seen on an H150, a change from another app comes as an event at once.
+    PATH_MAX_IDLE_TIME,
 )
 
 # Play modes as the amplifier names them (shuffle x repeat).
@@ -84,8 +86,13 @@ def play_mode_parts(mode: str | None) -> tuple[bool, str]:
     return False, "off"
 
 
-LOSSY_CODECS = ("mp3", "mpeg", "aac", "ogg", "vorbis", "opus", "wma")
-LOSSLESS_CODECS = ("flac", "alac", "wav", "pcm", "aiff", "lpcm", "mqa")
+# Codec names (shortCodec, codec). For a bare mime type only the first, unambiguous ones count: an
+# "audio/mp4" or "m4a" file can be ALAC, and the format is never guessed from the bitrate.
+LOSSY_MIME_TAGS = ("mp3", "mpeg", "aac", "ogg", "vorbis", "opus", "wma")
+LOSSY_CODECS = (*LOSSY_MIME_TAGS, "mp4a", "m4a", "he-aac", "aac+", "ac3", "eac3", "dts")
+LOSSLESS_CODECS = ("flac", "alac", "wav", "pcm", "aiff", "lpcm", "mqa", "ape", "wv", "wavpack", "tta", "dxd")
+# DSD rates in Hz and their usual names.
+DSD_RATES = {2822400: "DSD64", 5644800: "DSD128", 11289600: "DSD256", 22579200: "DSD512"}
 
 POWER_ONLINE = "online"
 POWER_STANDBY = "networkStandby"
@@ -156,6 +163,28 @@ class HegelSource:
     name: str
 
 
+# Title an H150 reports while a podcast episode plays, and the Cast receiver that plays a Cast message.
+PLACEHOLDER_TITLE = "Title Placeholder"
+CAST_RECEIVER = "Default Media Receiver"
+CAST_TITLE = "Google Cast"
+TRACK_TITLES_KEPT = 100
+
+
+def _is_dsd(codec: str) -> bool:
+    return "dsd" in codec or "dsf" in codec or "dff" in codec
+
+
+def remember_title(titles: dict[str, str], keys: list[str], title: Any) -> None:
+    """Keep the real title of a track under its id and path (the oldest go first)."""
+    if not isinstance(title, str) or not title or title.startswith(PLACEHOLDER_TITLE):
+        return
+    for key in keys:
+        titles.pop(key, None)
+        titles[key] = title
+    while len(titles) > TRACK_TITLES_KEPT:
+        titles.pop(next(iter(titles)))
+
+
 def _dig(data: Any, *keys: str) -> Any:
     for key in keys:
         if not isinstance(data, dict):
@@ -176,6 +205,71 @@ class PlayerData:
     """What the streamer is doing (parsed from ``player:player/data``)."""
 
     raw: dict[str, Any] = field(default_factory=dict)
+    # The real title when the amplifier reports a placeholder (a podcast episode), see HegelState.track_titles.
+    known_title: str | None = None
+    # The station's name when the report has none (see HegelState.station_titles).
+    known_station: str | None = None
+
+    @property
+    def track_keys(self) -> list[str]:
+        """The id and the path of the track, to look up its real title."""
+        keys = (_dig(self.raw, "trackRoles", "id"), _dig(self.raw, "trackRoles", "path"))
+        return [str(key) for key in keys if key]
+
+    @property
+    def has_placeholder_title(self) -> bool:
+        """An H150 reports a podcast episode as "Title Placeholder Episode ID: <number>"."""
+        title = _dig(self.raw, "trackRoles", "title")
+        return isinstance(title, str) and title.startswith(PLACEHOLDER_TITLE)
+
+    @property
+    def is_cast_receiver(self) -> bool:
+        """Google Cast plays through Cast's own receiver: a message (text-to-speech) or cast music.
+
+        Seen on an H150: service "Casting Default Media Receiver", title "Google Cast" (either is enough, since
+        a first report can come without the metadata). Whether it is a message or a song: is_cast_message.
+        """
+        return CAST_RECEIVER in str(self._meta.get("serviceName") or "") or (
+            _dig(self.raw, "trackRoles", "title") == CAST_TITLE
+        )
+
+    @property
+    def is_cast_message(self) -> bool:
+        """Cast's receiver with no song: text-to-speech, or a link without a title and an artist.
+
+        Music cast with its details (seen on an H150: a title, an artist and an album) is a song.
+        """
+        return self.is_cast_receiver and (self.title in (None, CAST_TITLE) or not self.artist)
+
+    @property
+    def track_path(self) -> str | None:
+        """Path of the track itself (for a station played from a list, the path of the station)."""
+        path = _dig(self.raw, "trackRoles", "path")
+        return path if isinstance(path, str) and path else None
+
+    @property
+    def service_id(self) -> str | None:
+        """The service's own id ("spotify", "airableRadios"), steadier than its shown name."""
+        value = self._meta.get("serviceID")
+        return value if isinstance(value, str) and value else None
+
+    @property
+    def slogan(self) -> str | None:
+        """A radio station's slogan, as the amplifier reports it."""
+        value = self._meta.get("slogan")
+        return value.strip() if isinstance(value, str) and value.strip() else None
+
+    @property
+    def channels(self) -> int | None:
+        """Number of audio channels (2 for stereo), when the amplifier reports it."""
+        value = self._resource.get("nrAudioChannels")
+        return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+    @property
+    def media_path(self) -> str | None:
+        """Path of what plays (for a radio station the path that starts it again, seen on an H150)."""
+        path = _dig(self.raw, "mediaRoles", "path")
+        return path if isinstance(path, str) and path else None
 
     @property
     def state(self) -> str | None:
@@ -192,6 +286,8 @@ class PlayerData:
 
     @property
     def title(self) -> str | None:
+        if self.has_placeholder_title:
+            return self.known_title  # None until the real title is known: better than the placeholder
         return _dig(self.raw, "trackRoles", "title") or _dig(self.raw, "mediaRoles", "title") or None
 
     @property
@@ -260,7 +356,16 @@ class PlayerData:
     @property
     def station(self) -> str | None:
         """Name of the radio station; None when something else plays."""
-        name = _dig(self.raw, "mediaRoles", "title") if self.is_radio else None
+        return (self.container_title or self.known_station) if self.is_radio else None
+
+    @property
+    def container_title(self) -> str | None:
+        """Name of what plays as a whole (mediaRoles): the station, album, playlist or podcast list.
+
+        Also there when a report does not yet say it is radio (seen on an H150 when a play queue went
+        on from a NAS track to a station: the first report had only the station name as its title).
+        """
+        name = _dig(self.raw, "mediaRoles", "title")
         return name if isinstance(name, str) and name else None
 
     @property
@@ -294,7 +399,14 @@ class PlayerData:
     def duration(self) -> int | None:
         """Track length in seconds; None for radio and unknown."""
         ms = _dig(self.raw, "status", "duration")
-        return round(ms / 1000) if isinstance(ms, (int, float)) and ms > 0 else None
+        if not isinstance(ms, (int, float)) or ms <= 0:
+            # A podcast episode played from its list reports its length here first (seen on an H150).
+            resources = _dig(self.raw, "trackRoles", "mediaData", "resources")
+            first = resources[0] if isinstance(resources, list) and resources else {}
+            ms = self._resource.get("duration") or (first.get("duration") if isinstance(first, dict) else None)
+        if isinstance(ms, bool) or not isinstance(ms, (int, float)) or ms <= 0:
+            return None
+        return round(ms / 1000)
 
     @property
     def short_codec(self) -> str | None:
@@ -338,10 +450,11 @@ class PlayerData:
             return "hi_res"
         if "lossless" in badge:
             return "lossless"
-        codec = str(res.get("shortCodec") or res.get("codec") or res.get("mimeType") or "").lower()
-        if "dsd" in codec or "dsf" in codec or "dff" in codec:
+        name = str(res.get("shortCodec") or res.get("codec") or "").lower()
+        codec = name or str(res.get("mimeType") or "").lower()
+        if _is_dsd(codec):
             return "dsd"
-        if any(tag in codec for tag in LOSSY_CODECS):
+        if any(tag in codec for tag in (LOSSY_CODECS if name else LOSSY_MIME_TAGS)):
             return "lossy"
         if _dig(res, "quality", "qobuzHiRes"):
             return "hi_res"
@@ -364,11 +477,19 @@ class PlayerData:
             codec = "Lossless"
         elif _dig(resource, "quality", "airplayBadging"):
             codec = _dig(resource, "quality", "airplayBadging")
+        rate = resource.get("sampleFrequency")
+        rate = rate if isinstance(rate, (int, float)) and not isinstance(rate, bool) and rate > 0 else None
+        if _is_dsd(str(resource.get("shortCodec") or resource.get("codec") or "").lower()):
+            # "DSD64" says it all; "DSD · 1-bit/2822.4kHz" is how the rate would read otherwise.
+            name = DSD_RATES.get(int(rate)) if rate else None
+            label = str(codec) if codec and str(codec).upper() != "DSD" else None
+            return " · ".join(part for part in (label, name or "DSD") if part)
         if codec:
             parts.append(str(codec))
-        if resource.get("bitsPerSample") and resource.get("sampleFrequency"):
-            khz = float(resource["sampleFrequency"]) / 1000
-            parts.append(f"{resource['bitsPerSample']}-bit/{khz:g}kHz")
+        if rate:
+            khz = float(rate) / 1000
+            bits = resource.get("bitsPerSample")
+            parts.append(f"{bits}-bit/{khz:g}kHz" if bits else f"{khz:g}kHz")
         return " · ".join(parts) or None
 
 
@@ -393,11 +514,22 @@ class HegelState:
     play_mode: str | None = None
     # Last streaming service seen (player data can lose it while paused).
     last_service: str | None = None
-    # Id of the radio station that played last; emptied when something else plays.
+    # Id and path of the radio station that played last; emptied when something else plays.
     last_radio_id: str | None = None
+    last_radio_path: str | None = None
     # Playback position (seconds) and when it was read.
     position: int | None = None
     position_at: datetime | None = None
+    # Real titles of tracks by id and path (shared with the client, which adds the tracks it starts).
+    track_titles: dict[str, str] = field(default_factory=dict)
+    # Station names by track path, for a station that plays from a list without its name (shared with the
+    # client; the coordinator reads a missing name once).
+    station_titles: dict[str, str] = field(default_factory=dict)
+    # Auto standby in seconds, when the amplifier pushed it (None until a change comes).
+    idle_time: int | None = None
+    # How many auto-standby pushes this state has applied: a push of the same value as before (changed back
+    # in the Hegel app) is still a new push.
+    idle_time_updates: int = 0
 
     def set_play_time(self, value: Any) -> None:
         ms = unwrap(value)
@@ -432,6 +564,13 @@ class HegelState:
         if path == PATH_VOLUME_TYPE:
             self.volume_fixed = int(unwrap(value)) == 1
             return True
+        if path == PATH_MAX_IDLE_TIME:
+            seconds = unwrap(value)
+            if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds < 0:
+                return False
+            self.idle_time = seconds
+            self.idle_time_updates += 1
+            return True
         if path == PATH_PLAY_MODE:
             mode = unwrap(value)
             self.play_mode = mode if isinstance(mode, str) else None
@@ -441,15 +580,29 @@ class HegelState:
             if isinstance(data, dict) and "playLogicData" in data:
                 data = data["playLogicData"]
             old = self.player
-            self.player = PlayerData(data if isinstance(data, dict) else {})
-            if (self.player.title, self.player.duration) != (old.title, old.duration):
+            self.player = player = PlayerData(data if isinstance(data, dict) else {})
+            if player.has_placeholder_title:
+                known = (self.track_titles[key] for key in player.track_keys if key in self.track_titles)
+                player.known_title = next(known, None)
+            elif player.title:
+                remember_title(self.track_titles, player.track_keys, player.title)
+            if player.track_path:
+                player.known_station = self.station_titles.get(player.track_path)
+            if (player.title, player.duration) != (old.title, old.duration):
                 # Next track: start at 0 at once instead of showing the old track's
                 # position until it is read again (the progress bar would run backwards).
                 self.set_play_time(0)
-            if self.player.service:
-                self.last_service = self.player.service
-            if self.player.state in ACTIVE_STATES:
-                self.last_radio_id = self.player.media_id if self.player.is_radio else None
+            if player.is_cast_message:
+                # A Cast message is no listening session: keep what played before it, so play can resume that.
+                # Cast music (a title and an artist) is one, and counts like any other service.
+                return True
+            if player.service:
+                self.last_service = player.service
+            if player.state in ACTIVE_STATES and player.is_radio:
+                self.last_radio_id, self.last_radio_path = player.media_id, player.media_path
+            elif player.state in ("playing", "paused"):
+                # Something else really plays. Not on "buffering": a first report often has no metadata yet.
+                self.last_radio_id = self.last_radio_path = None
             return True
         return False
 
@@ -471,6 +624,14 @@ def play_request(track: dict[str, Any], parent: dict[str, Any] | None, index: in
     ):
         media, kind = parent, "itemInContainer"
     return {"control": "play", "mediaRoles": media, "trackRoles": track, "type": kind, "index": index}
+
+
+def _is_lone_track(item: Any) -> bool:
+    """A "container" that is really one playable item: its own audio resources, nothing to open."""
+    if not isinstance(item, dict) or item.get("containerPlayable"):
+        return False
+    resources = _dig(item, "mediaData", "resources")
+    return isinstance(resources, list) and bool(resources)
 
 
 async def _read_text(resp: aiohttp.ClientResponse) -> str:
@@ -506,6 +667,10 @@ class HegelClient:
         # One search at a time: the amplifier gives every search its own form.
         self._search_lock = asyncio.Lock()
         self._search_forms: dict[str, str] = {}
+        # Real titles of the tracks this client started (see HegelState.track_titles).
+        self.track_titles: dict[str, str] = {}
+        # Names of stations that played without one (see HegelState.station_titles).
+        self.station_titles: dict[str, str] = {}
 
     # ---------------------------------------------------------------- basics
 
@@ -533,7 +698,9 @@ class HegelClient:
                         raise HegelQueueLost(text[:200])
                     raise HegelError(f"{endpoint} {resp.status}: {text[:200]}")
         except (TimeoutError, aiohttp.ClientError) as err:
-            raise HegelConnectionError(f"{self.host}: {err!r}") from err
+            # Without the address: the log line and the error shown to the user already say which amplifier.
+            detail = str(err)
+            raise HegelConnectionError(f"no answer ({type(err).__name__}{': ' + detail if detail else ''})") from err
         if not text:
             return None
         try:
@@ -552,12 +719,18 @@ class HegelClient:
             data = data["value"]
         return unwrap(data)
 
-    async def get_rows(self, path: str, start: int = 0, count: int = 50) -> dict[str, Any]:
-        """A list on the amplifier (inputs, favorites, browse folders)."""
+    async def get_rows(
+        self, path: str, start: int = 0, count: int = 50, timeout: float | None = None
+    ) -> dict[str, Any]:
+        """A list on the amplifier (inputs, favorites, browse folders).
+
+        ``timeout`` overrides the request timeout: a large folder on a media server can take longer.
+        """
         data = await self._request(
             "GET",
             "getRows",
             params={"path": path, "roles": "@all", "from": str(start), "to": str(start + count)},
+            timeout=timeout,
         )
         return data if isinstance(data, dict) else {}
 
@@ -672,7 +845,7 @@ class HegelClient:
 
     async def fetch_state(self) -> HegelState:
         """Read everything once (used at start-up and after reconnecting)."""
-        state = HegelState()
+        state = HegelState(track_titles=self.track_titles, station_titles=self.station_titles)
         state.apply_event(PATH_POWER, await self.get_value(PATH_POWER))
         for path in (PATH_VOLUME, PATH_MUTE, PATH_SOURCE, PATH_VOLUME_TYPE):
             try:
@@ -751,7 +924,16 @@ class HegelClient:
         if isinstance(item, dict) and item.get("type") not in (None, "container"):
             await self._play(item, None, 0)
             return
-        await self.play_in_container(path, 0, item if isinstance(item, dict) else None)
+        try:
+            await self.play_in_container(path, 0, item if isinstance(item, dict) else None)
+        except HegelConnectionError:
+            raise
+        except HegelError:
+            # A podcast episode: getData calls it a container (with its own audio), but it has no rows, so the
+            # amplifier refuses getRows on it (seen on an H150). Play it as the track it is in its episode list.
+            if not isinstance(item, dict) or not _is_lone_track(item):
+                raise
+            await self._play({**item, "type": "audio"}, None, 0)
 
     async def play_in_container(self, path: str, index: int, parent: dict[str, Any] | None = None) -> None:
         """Play item number `index` of a folder, and continue with the rest."""
@@ -775,6 +957,9 @@ class HegelClient:
         """Send the play command (see play_request)."""
         # Same request as the Hegel web client (including "platform"), live-tested
         # with radio favorites and media server albums.
+        # The row has the real title; while it plays, a podcast episode only reports a placeholder.
+        keys = [str(track[k]) for k in ("id", "path") if track.get(k)]
+        remember_title(self.track_titles, keys, track.get("title"))
         await self.activate(PATH_CONTROL, play_request(track, parent, index), platform="windows")
 
     async def favorites_path(self) -> str:

@@ -12,6 +12,7 @@ MANUFACTURER = "Hegel"
 # Kept here (not in __init__.py) so adding a platform only touches this file.
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
+    Platform.BUTTON,
     Platform.EVENT,
     Platform.MEDIA_PLAYER,
     Platform.NUMBER,
@@ -39,7 +40,10 @@ CONF_HIDDEN_SOURCES = "hidden_sources"
 CONF_SOURCE_NAMES = "source_names"
 # Saved in the config entry: inputs, volume range and firmware, so the
 # integration can start while the amplifier is off at the mains.
+# The saved copy of the inputs, volume range and firmware moved from the config entry (CACHE_KEY, read once
+# to migrate) to its own Store.
 CACHE_KEY = "cache"
+CACHE_STORAGE_VERSION = 1
 DEFAULT_MAX_VOLUME = 100
 # Saved volumes per input ("remember volume"), kept in the Home Assistant storage.
 VOLUMES_STORAGE_VERSION = 1
@@ -49,6 +53,14 @@ VOLUMES_SAVE_DELAY = 10
 POLL_TIMEOUT = 30
 # Radio favorites only change in the Hegel Control app: re-read now and then.
 FAVORITES_INTERVAL = timedelta(hours=6)
+# An empty or failed read of the favorites is tried again this often, this many seconds apart
+# (the amplifier can answer before its cloud part is ready, just after power-on).
+FAVORITES_RETRIES = 3
+# A repair issue when the amplifier has not answered this long (longer than a night or weekend without power).
+UNREACHABLE_ISSUE_AFTER = timedelta(hours=24)
+FAVORITES_RETRY_DELAY = 45
+# Stations started from Home Assistant by path that play can restart after a stop.
+RADIO_PATHS_KEPT = 20
 # The amplifier does not report a change of its auto-standby setting: read it again now and then (one small read).
 AUTO_STANDBY_INTERVAL = timedelta(minutes=15)
 BACKOFF_START = 5

@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Awaitable
 from datetime import datetime
 import ipaddress
+import re
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
@@ -32,12 +33,14 @@ from .api import (
     PATH_PLAY_HISTORY,
     PATH_USB,
     PLAY_MODES,
+    HegelConnectionError,
     HegelError,
     play_mode_parts,
 )
 from .const import DOMAIN
 from .coordinator import HegelCoordinator
 from .entity import HegelEntity
+from .metadata import is_technical_marker, parse_radio_title
 
 if TYPE_CHECKING:
     from homeassistant.components.media_player.browse_media import SearchMedia, SearchMediaQuery
@@ -52,6 +55,9 @@ FAVORITES_ID = "favorites"
 TRACK_PREFIX = "track:"
 BROWSE_PAGE = 100
 BROWSE_MAX = 1000
+# Seconds to wait for a folder: a large folder on a media server can take longer than a normal request
+# (seen on an H150: a large NAS folder gave no answer within the usual 10 seconds).
+BROWSE_TIMEOUT = 30
 # Media server folders that hold no music (the amplifier only plays audio)
 _NON_AUDIO_TITLES = {
     "photo",
@@ -78,6 +84,32 @@ _ROOT_TITLES = {
     PATH_USB: "USB",
     PATH_PLAY_HISTORY: "Recently played",
 }
+
+# Search filters: these mean podcasts, these internet radio (no filter searches radio too).
+_PODCAST_CLASSES = {MediaClass.PODCAST, MediaClass.EPISODE}
+_RADIO_CLASSES = {MediaClass.CHANNEL, MediaClass.MUSIC}
+# At most this many groups of stations with the same name are read to tell them apart (one read per station).
+_DUPLICATE_GROUPS = 4
+# Airable marks podcasts, their episode lists and episodes with this service id.
+_PODCAST_SERVICE = "airablePodcasts"
+# Airable paths of a podcast (".../feed/<id>"), its episode list and its episodes (".../feed.episode/<id>").
+_FEED = re.compile(r"/feed/[^/]+$")
+
+
+def _is_podcast_path(path: str) -> bool:
+    return "/feed/" in path or "/feed.episode/" in path
+
+
+def _service(row: Any) -> Any:
+    media_data = row.get("mediaData") if isinstance(row, dict) else None
+    meta = media_data.get("metaData") if isinstance(media_data, dict) else None
+    return meta.get("serviceID") if isinstance(meta, dict) else None
+
+
+def _is_podcast_folder(folder: dict[str, Any], rows: list[Any]) -> bool:
+    """A podcast or its episode list (the folder says so, or else its rows do)."""
+    return _service(folder) == _PODCAST_SERVICE or any(_service(row) == _PODCAST_SERVICE for row in rows)
+
 
 # Search in the media browser exists from a newer Home Assistant on; older ones simply do not offer it.
 _SEARCH = getattr(MediaPlayerEntityFeature, "SEARCH_MEDIA", MediaPlayerEntityFeature(0))
@@ -215,13 +247,31 @@ class HegelMediaPlayer(HegelEntity, MediaPlayerEntity):
             and self.coordinator.source_name(data.source_index) == NETWORK_SOURCE_NAME
         )
 
+    def _radio_parts(self) -> tuple[str | None, str | None]:
+        """(artist, title) to show; internet radio's one text split as the now-playing event does.
+
+        A stream code ("commercial-in") shows the station instead; a programme ("Qmusic nieuws") or a text
+        without a separator stays as it is.
+        """
+        player = self.coordinator.data.player
+        title, artist = player.title, player.artist
+        if not player.is_radio or artist or not title:
+            return artist, title
+        if is_technical_marker(title):
+            return None, player.station or title
+        found_artist, found_title = parse_radio_title(title, player.station)
+        station = (player.station or "").strip().casefold()
+        if found_artist is None or found_artist.casefold() == station:
+            return None, title  # no song, or the station with a programme name
+        return found_artist, found_title
+
     @property
     def media_title(self) -> str | None:
-        return self.coordinator.data.player.title if self._playing_network() else None
+        return self._radio_parts()[1] if self._playing_network() else None
 
     @property
     def media_artist(self) -> str | None:
-        return self.coordinator.data.player.artist if self._playing_network() else None
+        return self._radio_parts()[0] if self._playing_network() else None
 
     @property
     def media_album_name(self) -> str | None:
@@ -354,16 +404,21 @@ class HegelMediaPlayer(HegelEntity, MediaPlayerEntity):
             # Another input (the TV, a turntable) or standby: resuming would switch the amplifier away from it,
             # or pull a Spotify session over from another device. Start music on purpose instead.
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="nothing_to_resume")
-        if (data.player.service or data.last_service) == "Spotify":
+        # After a Cast message (text-to-speech) the player stays on Cast's receiver, "buffering": nothing of
+        # the listener plays then, so resume what played before the message (seen on an H150). Paused cast
+        # music is resumed like any other paused stream.
+        cast = data.player.is_cast_message
+        if ((data.last_service if cast else data.player.service) or data.last_service) == "Spotify":
             await self._run(client.resume_spotify())
             return
-        if data.player.state == "paused":
+        if not cast and data.player.state == "paused":
             await self._run(client.control("pause"))
             return
-        if data.player.state in ("playing", "buffering", "transitioning"):
+        if not cast and data.player.state in ("playing", "buffering", "transitioning"):
             return  # already playing
         if radio_path := self.coordinator.last_radio_path():
-            # Live radio cannot pause, so stopping it left nothing to resume: start the same station again.
+            # Live radio cannot pause, so stopping it left nothing to resume: start the same station again
+            # (a favorite, or a station Home Assistant started from search or the media browser).
             await self._run(client.play_path(radio_path))
             return
         raise ServiceValidationError(translation_domain=DOMAIN, translation_key="nothing_to_resume")
@@ -422,50 +477,132 @@ class HegelMediaPlayer(HegelEntity, MediaPlayerEntity):
         self.coordinator.position_seeked(position_ms)
 
     async def async_search_media(self, query: SearchMediaQuery) -> SearchMedia:
-        """Search internet radio on the amplifier (Home Assistant's search box in the media browser).
+        """Search internet radio and podcasts on the amplifier.
 
-        Podcasts can be searched the same way on the amplifier; that is planned for a later version, so a
-        search that asks for podcasts only gives nothing.
+        Without a filter, or with a filter for stations (channel, music), internet radio is searched (Assist
+        plays the first result, so "play Qmusic" keeps starting the station). Podcasts are searched when the
+        filter asks for podcasts or episodes; with both in the filter, radio comes first. Other filters (album,
+        artist, track) find nothing: the amplifier cannot search those. A podcast is a folder: open it to pick
+        an episode, or play its episode list.
         """
         from homeassistant.components.media_player.browse_media import SearchMedia
 
-        if set(query.media_filter_classes or []) == {MediaClass.PODCAST}:
-            return SearchMedia(result=[])
+        classes = set(query.media_filter_classes or [])
+        want_podcasts = bool(classes & _PODCAST_CLASSES)
+        want_radio = not classes or bool(classes & _RADIO_CLASSES)
+        results: list[BrowseMedia] = []
+        errors: list[HegelError] = []
+        if want_radio:
+            try:
+                results.extend(await self._search_radio(query.search_query))
+            except _SearchPartial as partial:
+                results.extend(partial.found)
+                errors.append(partial.error)
+        if want_podcasts:
+            try:
+                rows = await self.coordinator.client.search_airable("podcast", query.search_query)
+            except HegelError as err:
+                errors.append(err)
+            else:
+                items = (_child(row, PATH_AIRABLE_ROOT, index, {}) for index, row in enumerate(rows))
+                results.extend(item for item in items if item is not None)
+        if errors and not results:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="search_failed",
+                translation_placeholders={"error": str(errors[0])},
+            ) from errors[0]
+        return SearchMedia(result=results)
+
+    async def _search_radio(self, text: str) -> list[BrowseMedia]:
+        """Matching radio favorites first, then the stations the amplifier finds (raises _SearchPartial)."""
         # The favorites that match come first (Assist plays the first result: "play Qmusic" then starts the
         # favorite), then everything the amplifier finds in all radio, without the favorites twice.
-        needle = query.search_query.strip().casefold()
+        needle = text.strip().casefold()
         favorites = [
             fav for fav in self.coordinator.favorites if needle and fav["title"] and needle in fav["title"].casefold()
         ]
+        known = {fav["id"] for fav in favorites if fav["id"]}
+        rows: list[dict[str, Any]] = []
+        error: HegelError | None = None
+        try:
+            found = await self.coordinator.client.search_airable("radio", text)
+        except HegelError as err:
+            error = err
+        else:
+            rows = [row for row in found if isinstance(row, dict) and row.get("id") not in known]
+        # Told apart together: a favorite can have the same name as a station the search finds.
+        favorite_rows = [{"title": str(fav["title"]), "path": str(fav["path"])} for fav in favorites]
+        labelled = await self._tell_apart(favorite_rows + rows)
+        favorite_rows, rows = labelled[: len(favorite_rows)], labelled[len(favorite_rows) :]
         results: list[BrowseMedia] = [
             BrowseMedia(
                 media_class=MediaClass.CHANNEL,
                 media_content_id=str(fav["path"]),
                 media_content_type=MEDIA_TYPE_HEGEL,
-                title=str(fav["title"]),
+                title=row["title"],
                 can_play=True,
                 can_expand=False,
                 thumbnail=fav["icon"],
             )
-            for fav in favorites
+            for fav, row in zip(favorites, favorite_rows, strict=True)
         ]
-        known = {fav["id"] for fav in favorites if fav["id"]}
-        try:
-            rows = await self.coordinator.client.search_airable("radio", query.search_query)
-        except HegelError as err:
-            if results:
-                return SearchMedia(result=results)
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="search_failed",
-                translation_placeholders={"error": str(err)},
-            ) from err
+        if error is not None:
+            raise _SearchPartial(results, error) from error
         for index, row in enumerate(rows):
-            if row.get("id") in known:
-                continue
             if (item := _child(row, PATH_AIRABLE_ROOT, index, {})) is not None:
                 results.append(item)
-        return SearchMedia(result=results)
+        return results
+
+    async def _tell_apart(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Stations with the same name in one search get what tells them apart, in brackets.
+
+        A search row has nothing but the name (seen on an H150: two "Classic FM" and two "Qmusic"), so the
+        station itself is read: its slogan, or else its best bitrate, whichever differs between the stations
+        with that name. Where neither differs (Qmusic in the Netherlands and in Belgium on an H150), the names
+        stay as they are. Names that occur once are not touched.
+        """
+        groups: dict[str, list[int]] = {}
+        for index, row in enumerate(rows):
+            if isinstance(row.get("title"), str) and row.get("path"):
+                groups.setdefault(row["title"].strip().casefold(), []).append(index)
+        duplicates = [indexes for indexes in groups.values() if len(indexes) > 1]
+        if not duplicates:
+            return rows
+        rows = list(rows)
+        for indexes in duplicates[:_DUPLICATE_GROUPS]:
+            try:
+                # At once, so a slow amplifier costs one wait, not one per station.
+                details = await asyncio.gather(*(self._station_details(rows[i]["path"]) for i in indexes))
+            except HegelConnectionError:
+                return rows  # the amplifier stopped answering: the names as they are, no more waits
+            for i, label in zip(indexes, _labels(details), strict=True):
+                if label:
+                    rows[i] = {**rows[i], "title": f"{rows[i]['title']} ({label})"}
+        return rows
+
+    async def _station_details(self, path: str) -> dict[str, Any]:
+        """Slogan and best bitrate (kbit/s) of a station, as the amplifier reports them; empty when unknown."""
+        try:
+            raw = await self.coordinator.client.get_raw(path)
+        except HegelConnectionError:
+            raise
+        except HegelError:
+            return {}
+        media_data = raw.get("mediaData") if isinstance(raw, dict) else None
+        if not isinstance(media_data, dict):
+            return {}
+        meta = media_data.get("metaData") if isinstance(media_data.get("metaData"), dict) else {}
+        slogan = meta.get("slogan") if isinstance(meta, dict) else None
+        rates = [
+            r["bitRate"]
+            for r in media_data.get("resources") or []
+            if isinstance(r, dict) and isinstance(r.get("bitRate"), int) and r["bitRate"] > 0
+        ]
+        return {
+            "slogan": slogan.strip() if isinstance(slogan, str) and slogan.strip() else None,
+            "bitrate": round(max(rates) / 1000) if rates else None,
+        }
 
     async def async_play_media(self, media_type: MediaType | str, media_id: str, **kwargs: Any) -> None:
         if media_id in (ROOT_ID, FAVORITES_ID, PATH_MEDIA_SERVERS, PATH_USB):
@@ -481,7 +618,15 @@ class HegelMediaPlayer(HegelEntity, MediaPlayerEntity):
                 )
             await self._run(client.play_in_container(folder, int(index)))
             return
-        await self._run(client.play_path(media_id))
+        if media_id.startswith(PATH_AIRABLE_ROOT) and not _is_podcast_path(media_id):
+            # Noted before sending, so play after a stop can start it again: the amplifier can report the new
+            # station while play_path is still waiting for its answer.
+            self.coordinator.radio_started(media_id)
+        try:
+            await self._run(client.play_path(media_id))
+        except HomeAssistantError:
+            self.coordinator.radio_not_started(media_id)
+            raise
 
     # ------------------------------------------------------------- browsing
 
@@ -518,8 +663,14 @@ class HegelMediaPlayer(HegelEntity, MediaPlayerEntity):
         # A folder with tracks in it (album, playlist) can be played as a whole
         has_tracks = any(isinstance(r, dict) and r.get("type") == "audio" for r in rows)
         playable = has_tracks and not path.startswith(PATH_AIRABLE_ROOT) and media_content_id != FAVORITES_ID
+        media_class = MediaClass.ALBUM if playable else MediaClass.DIRECTORY
+        if path.startswith(PATH_AIRABLE_ROOT) and _is_podcast_folder(folder, rows):
+            # An opened podcast; its episode list plays as a whole too, like it does one level up.
+            playable = has_tracks or bool(folder.get("containerPlayable"))
+            if _FEED.search(path):
+                media_class = MediaClass.PODCAST
         return BrowseMedia(
-            media_class=MediaClass.ALBUM if playable else MediaClass.DIRECTORY,
+            media_class=media_class,
             media_content_id=media_content_id,
             media_content_type=MEDIA_TYPE_HEGEL,
             title=folder.get("title") or _ROOT_TITLES.get(media_content_id) or "Hegel",
@@ -567,11 +718,11 @@ class HegelMediaPlayer(HegelEntity, MediaPlayerEntity):
     async def _rows(self, path: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """The folder itself and all its rows (large libraries are read in pages)."""
         client = self.coordinator.client
-        data = await client.get_rows(path, 0, BROWSE_PAGE)
+        data = await client.get_rows(path, 0, BROWSE_PAGE, timeout=BROWSE_TIMEOUT)
         rows = [r for r in data.get("rows", []) if isinstance(r, dict)]
         total = data.get("rowsCount")
         while isinstance(total, int) and len(rows) < min(total, BROWSE_MAX):
-            more = await client.get_rows(path, len(rows), BROWSE_PAGE)
+            more = await client.get_rows(path, len(rows), BROWSE_PAGE, timeout=BROWSE_TIMEOUT)
             page = [r for r in more.get("rows", []) if isinstance(r, dict)]
             if not page:
                 break
@@ -586,6 +737,36 @@ class HegelMediaPlayer(HegelEntity, MediaPlayerEntity):
             if isinstance(raw, dict):
                 folder = {**raw, **folder} if folder else raw
         return folder, rows
+
+
+def _labels(details: list[dict[str, Any]]) -> list[str | None]:
+    """What tells each of the stations with one name apart: its slogan, or else its bitrate.
+
+    The slogan is used when the slogans differ; a station without one then gets its bitrate, if no other
+    station without a slogan has the same (seen on an H150: three Classic FM, one without a slogan; those
+    with a slogan are told apart by it already). When the slogans are all the same, the bitrates are used
+    if they differ. Otherwise no labels.
+    """
+    slogans = [detail.get("slogan") for detail in details]
+    rates = [detail.get("bitrate") for detail in details]
+    if len(set(slogans)) > 1:
+        bare = [rate for slogan, rate in zip(slogans, rates, strict=True) if not slogan and rate]
+        return [
+            slogan or (f"{rate} kbps" if rate and bare.count(rate) == 1 else None)
+            for slogan, rate in zip(slogans, rates, strict=True)
+        ]
+    if len(set(rates)) > 1:
+        return [f"{rate} kbps" if rate else None for rate in rates]
+    return [None] * len(details)
+
+
+class _SearchPartial(Exception):
+    """A search failed on the amplifier after some results (the matching favorites) were already known."""
+
+    def __init__(self, found: list[BrowseMedia], error: HegelError) -> None:
+        super().__init__(str(error))
+        self.found = found
+        self.error = error
 
 
 def _command_failed(err: HegelError) -> HomeAssistantError:
@@ -627,6 +808,29 @@ def _child(row: Any, parent_path: str, index: int, parent: dict[str, Any]) -> Br
     icon = row.get("icon") or meta.get("albumArtUri") or meta.get("albumArtURI")
     thumbnail = icon if isinstance(icon, str) and icon.startswith(("http://", "https://")) else None
     broadcast = row.get("audioType") == "audioBroadcast"
+    if row["path"].startswith(PATH_AIRABLE_ROOT) and meta.get("serviceID") == _PODCAST_SERVICE:
+        # Podcasts: a podcast opens to "Episodes", a list that opens (pick an episode) and also plays as a
+        # whole (from the newest); an episode plays. Seen on an H150, where the whole list played.
+        is_folder = kind == "container"
+        row_id = str(row.get("id") or "")
+        if kind == "audio":
+            media_class = MediaClass.EPISODE
+        elif "/feed/" in row_id:
+            media_class = MediaClass.PODCAST
+        else:
+            media_class = MediaClass.DIRECTORY
+        # An episode plays as item <index> of its episode list (the amplifier cannot open an episode on its
+        # own path), and the list then goes on with the next episodes, as in the Hegel web client.
+        in_list = kind == "audio" and parent_path != PATH_AIRABLE_ROOT
+        return BrowseMedia(
+            media_class=media_class,
+            media_content_id=f"{TRACK_PREFIX}{index}:{parent_path}" if in_list else row["path"],
+            media_content_type=MEDIA_TYPE_HEGEL,
+            title=row["title"],
+            can_play=bool(row.get("containerPlayable")) or kind == "audio",
+            can_expand=is_folder,
+            thumbnail=thumbnail,
+        )
     if row["path"].startswith(PATH_AIRABLE_ROOT) or broadcast:
         # Internet radio and favorites: stations are containers that play directly
         is_folder = kind == "container"

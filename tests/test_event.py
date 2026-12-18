@@ -310,3 +310,221 @@ async def test_a_link_played_from_outside_is_not_a_track(hass: HomeAssistant, fa
     await hass.async_block_till_done()
     assert hass.states.get("media_player.hegel_h150").attributes.get("media_title") == "Home Assistant"
     assert fired == []
+
+
+# ------------------------------------------------------------------ waiting for the details (0.8)
+
+
+def _nas(title: str, album: str | None, codec: str | None, media_id: str = "song-1") -> dict[str, Any]:
+    meta: dict[str, Any] = {"serviceName": "UPnP"}
+    if album:
+        meta["album"] = album
+    media_data: dict[str, Any] = {"metaData": meta}
+    if codec:
+        media_data["activeResource"] = {"codec": codec, "sampleFrequency": 44100, "bitsPerSample": 16}
+    return {
+        "state": "playing",
+        "mediaRoles": {"id": media_id},
+        "trackRoles": {"title": title, "mediaData": media_data},
+        "status": {"duration": 245000},
+    }
+
+
+async def _later(hass: HomeAssistant, seconds: float) -> None:
+    from datetime import timedelta
+
+    from homeassistant.util import dt as dt_util
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds))
+    await hass.async_block_till_done()
+
+
+async def test_a_track_without_its_details_waits_and_fires_once(
+    hass: HomeAssistant, fake_hegel, config_entry, fired
+) -> None:
+    """Seen with podcasts on an H150: a first report without the album, then one with it."""
+    await _setup(hass, config_entry)
+    fake = fake_hegel[-1]
+    fake.push("player:player/data", _nas("One", None, None))
+    await hass.async_block_till_done()
+    assert fired == []  # waits for the details
+    fake.push("player:player/data", _nas("One", "Album", "FLAC"))
+    await hass.async_block_till_done()
+    assert [(e["title"], e["album"], e["audio_quality"]) for e in fired] == [("One", "Album", "cd")]
+    assert fired[0]["duration"] == 245
+    await _later(hass, 2)
+    assert len(fired) == 1  # no second event when the wait is over
+
+
+async def test_details_that_never_come_fire_after_the_wait(
+    hass: HomeAssistant, fake_hegel, config_entry, fired
+) -> None:
+    await _setup(hass, config_entry)
+    fake = fake_hegel[-1]
+    fake.push("player:player/data", _nas("One", None, None))
+    await hass.async_block_till_done()
+    assert fired == []
+    await _later(hass, 2)
+    assert [(e["title"], e["album"]) for e in fired] == [("One", None)]
+    # The album arrives later: the same track, no second event.
+    fake.push("player:player/data", _nas("One", "Album", "FLAC"))
+    await hass.async_block_till_done()
+    assert len(fired) == 1
+
+
+async def test_a_skip_during_the_wait_fires_only_the_new_track(
+    hass: HomeAssistant, fake_hegel, config_entry, fired
+) -> None:
+    await _setup(hass, config_entry)
+    fake = fake_hegel[-1]
+    fake.push("player:player/data", _nas("One", None, None))
+    fake.push("player:player/data", _nas("Two", None, None, media_id="song-2"))
+    await hass.async_block_till_done()
+    await _later(hass, 2)
+    assert [e["title"] for e in fired] == ["Two"]
+
+
+async def test_a_complete_track_fires_at_once(hass: HomeAssistant, fake_hegel, config_entry, fired) -> None:
+    await _setup(hass, config_entry)
+    fake = fake_hegel[-1]
+    fake.push("player:player/data", _nas("One", "Album", "FLAC"))
+    await hass.async_block_till_done()
+    assert [e["title"] for e in fired] == ["One"]
+    assert "playback_source" in fired[0]
+
+
+# ------------------------------------------------------------------ radio rules from metadata.py (0.8)
+
+
+def _radio_song(title: str, station: str = "Radio 10") -> dict[str, Any]:
+    return {
+        "state": "playing",
+        "mediaRoles": {"id": "station-10", "title": station},
+        "trackRoles": {
+            "title": title,
+            "mediaData": {
+                "metaData": {"serviceName": "Airable", "radioStation": True, "slogan": "Hits all day"},
+                "activeResource": {"codec": "MP3", "sampleFrequency": 48000, "nrAudioChannels": 2},
+            },
+        },
+    }
+
+
+async def test_radio_titles_that_differ_in_capitals_fire_once(
+    hass: HomeAssistant, fake_hegel, config_entry, fired
+) -> None:
+    await _setup(hass, config_entry)
+    fake = fake_hegel[-1]
+    fake.push("player:player/data", _radio_song("Toto - Pamela"))
+    fake.push("player:player/data", _radio_song("TOTO - PAMELA"))
+    await hass.async_block_till_done()
+    assert [(e["artist"], e["title"]) for e in fired] == [("Toto", "Pamela")]
+    assert fired[0]["channels"] == 2
+
+
+async def test_the_slogan_and_programmes_are_no_tracks(hass: HomeAssistant, fake_hegel, config_entry, fired) -> None:
+    await _setup(hass, config_entry)
+    fake = fake_hegel[-1]
+    for title in ("Hits all day", "Radio 10 - Ochtendshow", "Nieuws", "www.radio10.nl"):
+        fake.push("player:player/data", _radio_song(title))
+    fake.push("player:player/data", _radio_song("Toto \u2013 Pamela - Radio 10"))  # en dash and the station at the end
+    await hass.async_block_till_done()
+    assert [(e["artist"], e["title"]) for e in fired] == [("Toto", "Pamela")]
+
+
+# ------------------------------------------------------------------ Cast messages and a lost connection (0.8)
+
+
+def _cast_message(state: str = "playing") -> dict[str, Any]:
+    """What an H150 reports while a Cast message (text-to-speech) plays."""
+    return {
+        "state": state,
+        "mediaRoles": {"id": "cast"},
+        "trackRoles": {
+            "title": "Google Cast",
+            "mediaData": {"metaData": {"serviceName": "Casting Default Media Receiver"}},
+        },
+    }
+
+
+async def test_a_cast_message_in_between_fires_nothing(hass: HomeAssistant, fake_hegel, config_entry, fired) -> None:
+    await _setup(hass, config_entry)
+    fake = fake_hegel[-1]
+    fake.push("player:player/data", _radio_song("Toto - Pamela"))
+    fake.push("player:player/data", _cast_message())
+    fake.push("player:player/data", _cast_message("buffering"))
+    fake.push("player:player/data", _radio_song("Toto - Pamela"))  # the same song carries on
+    await hass.async_block_till_done()
+    await _later(hass, 2)
+    assert [e["title"] for e in fired] == ["Pamela"]
+
+
+async def test_a_waiting_track_does_not_fire_when_the_connection_is_lost(
+    hass: HomeAssistant, fake_hegel, config_entry, fired
+) -> None:
+    await _setup(hass, config_entry)
+    fake = fake_hegel[-1]
+    fake.push("player:player/data", _nas("One", None, None))  # waits for its details
+    await hass.async_block_till_done()
+    await config_entry.runtime_data._async_connection_lost("test")
+    await hass.async_block_till_done()
+    await _later(hass, 2)
+    assert fired == []
+
+
+# ------------------------------------------------------------------ the final 0.8 round on an H150
+
+
+def _episode(duration_ms: int) -> dict[str, Any]:
+    """A podcast episode as an H150 reports it: title, album and quality first, the length later."""
+    return {
+        "state": "playing",
+        "mediaRoles": {"id": "episodes", "title": "Episodes"},
+        "trackRoles": {
+            "title": "An episode",
+            "mediaData": {
+                "metaData": {"serviceName": "airable Podcasts", "album": "A podcast"},
+                "activeResource": {"codec": "MP3", "sampleFrequency": 44100, "bitsPerSample": 16},
+            },
+        },
+        "status": {"duration": duration_ms},
+    }
+
+
+async def test_a_podcast_episode_waits_for_its_length(hass: HomeAssistant, fake_hegel, config_entry, fired) -> None:
+    """On an H150 the event of an episode had `duration` null while the media player had 1830 s."""
+    await _setup(hass, config_entry)
+    fake = fake_hegel[-1]
+    fake.push("player:player/data", _episode(0))
+    await hass.async_block_till_done()
+    assert fired == []  # waits for the length
+    fake.push("player:player/data", _episode(1830000))
+    await hass.async_block_till_done()
+    assert [(e["title"], e["album"], e["duration"]) for e in fired] == [("An episode", "A podcast", 1830)]
+    await _later(hass, 2)
+    assert len(fired) == 1
+
+
+async def test_a_station_name_before_the_report_says_radio_is_no_track(
+    hass: HomeAssistant, fake_hegel, config_entry, fired
+) -> None:
+    """On an H150 a play queue went on from a NAS track to NPO Klassiek: the first report had only the
+    station name as its title and did not say radio yet, and it fired an event."""
+    await _setup(hass, config_entry)
+    fake = fake_hegel[-1]
+    fake.push("player:player/data", _nas("One", "Album", "FLAC"))
+    await hass.async_block_till_done()
+    fake.push(
+        "player:player/data",
+        {
+            "state": "playing",
+            "mediaRoles": {"id": "station-k", "title": "NPO Klassiek"},
+            "trackRoles": {"title": "NPO Klassiek", "mediaData": {"metaData": {"serviceName": "Airable"}}},
+        },
+    )
+    await hass.async_block_till_done()
+    await _later(hass, 2)
+    fake.push("player:player/data", _radio_song("Dun, Thomas van - Mokum", station="NPO Klassiek"))
+    await hass.async_block_till_done()
+    assert [e["title"] for e in fired] == ["One", "Mokum"]

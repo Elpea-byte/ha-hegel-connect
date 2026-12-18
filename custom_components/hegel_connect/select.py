@@ -11,8 +11,8 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 
 from . import HegelConfigEntry
-from .api import NETWORK_SOURCE_NAME, HegelError
-from .const import AUTO_STANDBY_INTERVAL
+from .api import NETWORK_SOURCE_NAME, HegelError, HegelState
+from .const import AUTO_STANDBY_INTERVAL, FAVORITES_RETRIES, FAVORITES_RETRY_DELAY
 from .coordinator import HegelCoordinator
 from .entity import HegelEntity
 from .media_player import _command_failed
@@ -66,10 +66,8 @@ class HegelRadioFavorite(HegelEntity, SelectEntity):
         self._pending = None
         self.async_write_ha_state()
 
-    @property
-    def available(self) -> bool:
-        # Like the favorites sensor: the saved list stays usable while the amplifier is off.
-        return True
+    # In standby the list stays usable (choosing a station switches the amplifier on); while the
+    # amplifier is gone nothing can start, so this one is unavailable then (see HegelEntity).
 
     def _paths(self) -> dict[str, str]:
         """Option text -> path of the station. Equal titles get a number so every option is unique."""
@@ -149,8 +147,10 @@ class HegelAutoStandby(HegelEntity, SelectEntity):
     Optional and disabled by default. It is a setting of the streamer inside the
     amplifier (not the standby timer in the amplifier's own menu): the amplifier
     counts the time itself, also when Home Assistant is not running. While music
-    plays it does not count. The choices (off, 5, 10, 20 minutes) are read from the
-    amplifier, and so is the value, when Home Assistant connects and now and then.
+    plays or is paused it does not count (seen on an H150: 28 minutes paused, no
+    standby). The choices (off, 5, 10, 20 minutes) are read from the amplifier, and
+    so is the value, when Home Assistant connects, now and then, and at once when it
+    is changed elsewhere (the amplifier pushes it).
     """
 
     _attr_translation_key = "auto_standby"
@@ -162,12 +162,20 @@ class HegelAutoStandby(HegelEntity, SelectEntity):
         self._seconds: int | None = None
         self._choices: list[int] = []
         self._was_connected = False
+        # A read that failed right after the amplifier started is tried again (like the radio favorites).
+        self._retries = 0
+        self._retry: CALLBACK_TYPE | None = None
+        # The last push that was taken over: the state and how many pushes it had applied. A value read or set
+        # later is not overwritten by an old push, and a push back to an earlier value still counts.
+        self._push_seen: tuple[HegelState, int] | None = None
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self.async_on_remove(async_track_time_interval(self.hass, self._async_tick, AUTO_STANDBY_INTERVAL))
+        self.async_on_remove(self._cancel_retry)
         if self.coordinator.connected:
             self._was_connected = True
+            self._push_seen = self._push_mark()  # pushes from before the entity was added are old
             await self._async_read()
 
     async def _async_tick(self, _now: object) -> None:
@@ -175,26 +183,74 @@ class HegelAutoStandby(HegelEntity, SelectEntity):
             await self._async_read()
 
     async def _async_read(self) -> None:
-        """Read the choices and the value; an amplifier without this setting leaves the entity unavailable."""
+        """Read the choices and the value; an amplifier without this setting leaves the entity unavailable.
+
+        A failed read keeps what was known and is tried again after FAVORITES_RETRY_DELAY seconds, up to
+        FAVORITES_RETRIES times: right after power-on the amplifier can answer before this part is ready.
+        """
         client = self.coordinator.client
         try:
-            self._choices = await client.idle_time_options()
-            self._seconds = await client.idle_time()
+            choices = await client.idle_time_options()
+            seconds = await client.idle_time()
         except HegelError as err:
             _LOGGER.debug("Auto-standby setting not available: %s", err)
-            self._seconds = None
+            self._schedule_retry()
+        else:
+            self._choices, self._seconds = choices, seconds
+            self._retries = 0
+            self._cancel_retry()
         self.async_write_ha_state()
+
+    def _schedule_retry(self) -> None:
+        if self._retry is not None:
+            return
+        if self._retries >= FAVORITES_RETRIES:
+            self._retries = 0  # given up until the next connect or periodic read
+            return
+        self._retries += 1
+
+        async def _again(_now: object) -> None:
+            self._retry = None
+            if self.coordinator.connected:
+                await self._async_read()
+            else:
+                self._retries = 0  # gone again: reading on reconnect starts afresh
+
+        self._retry = async_call_later(self.hass, FAVORITES_RETRY_DELAY, _again)
+
+    def _cancel_retry(self) -> None:
+        if self._retry is not None:
+            self._retry()
+            self._retry = None
+
+    def _push_mark(self) -> tuple[HegelState, int] | None:
+        data = self.coordinator.data
+        return (data, data.idle_time_updates) if data is not None else None
 
     @callback
     def _handle_coordinator_update(self) -> None:
         connected = self.coordinator.connected
+        mark = self._push_mark()
         if not connected:
             self._seconds = None  # do not show the old value for a moment when the connection returns
-        if connected and not self._was_connected:
-            # Back from a lost connection: read it again.
+            self._cancel_retry()
+            self._retries = 0
+            self._push_seen = None
+        elif not self._was_connected:
+            # Back from a lost connection: read it again; pushes from before are old.
+            self._push_seen = mark
             self.coordinator.config_entry.async_create_task(self.hass, self._async_read())
+        elif mark is not None and not self._same_push(mark):
+            # Changed elsewhere (the amplifier pushes it, seen on an H150): show it at once.
+            self._push_seen = mark
+            if mark[0].idle_time is not None:
+                self._seconds = mark[0].idle_time
         self._was_connected = connected
         super()._handle_coordinator_update()
+
+    def _same_push(self, mark: tuple[HegelState, int]) -> bool:
+        seen = self._push_seen
+        return seen is not None and seen[0] is mark[0] and seen[1] == mark[1]
 
     @property
     def available(self) -> bool:

@@ -11,13 +11,14 @@ import time
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr, issue_registry as ir
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import (
-    ACTIVE_STATES,
     NETWORK_SOURCE_NAME,
     PATH_PLAYER,
     PATH_SOURCE,
@@ -33,15 +34,20 @@ from .const import (
     BACKOFF_MAX,
     BACKOFF_START,
     CACHE_KEY,
+    CACHE_STORAGE_VERSION,
     CONF_HIDDEN_SOURCES,
     CONF_SOURCE_NAMES,
     DEFAULT_MAX_VOLUME,
     DOMAIN,
     FAVORITES_INTERVAL,
+    FAVORITES_RETRIES,
+    FAVORITES_RETRY_DELAY,
     POLL_TIMEOUT,
     POWER_ON_WAIT,
+    RADIO_PATHS_KEPT,
     SOURCE_ATTEMPTS,
     SOURCE_VERIFY_WAIT,
+    UNREACHABLE_ISSUE_AFTER,
     VOLUMES_SAVE_DELAY,
     VOLUMES_STORAGE_VERSION,
 )
@@ -77,6 +83,8 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
             update_interval=None,  # push, see async_listen
         )
         self.client = client
+        # The input names from the options when this entry was set up; a change reloads (see __init__).
+        self.names_at_setup: dict[str, str] = dict(entry.options.get(CONF_SOURCE_NAMES) or {})
         self.sources: list[HegelSource] = []
         self.volume_max = 100
         self.firmware: str | None = None
@@ -85,6 +93,8 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
         # Volume ceiling, set by the "Maximum volume" number entity.
         self.max_volume = DEFAULT_MAX_VOLUME
         self.connected = False
+        # True until the first state read (the one at setup) has been tried.
+        self._first_read = True
         # Optional volume per input; all off by default, so nothing changes unless you set it:
         # a start volume per input index (0 = off) and "remember the last volume of each input".
         self.start_volumes: dict[int, int] = {}
@@ -95,6 +105,29 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
         self._volume_store: Store[dict[str, Any]] = Store(
             hass, VOLUMES_STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.volumes"
         )
+        # The inputs, volume range and firmware as read last, to start while the amplifier is off at the mains.
+        self._cache_store: Store[dict[str, Any]] = Store(
+            hass, CACHE_STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.cache"
+        )
+        self._cache: dict[str, Any] = {}
+        # Read the inputs, volume range and firmware again when the amplifier answers (after a start from the
+        # saved copy, or after it was gone: a firmware update restarts it).
+        self._static_stale = False
+        # Radio started from Home Assistant by path (search, media browser): (path, radio id before it).
+        # Once the amplifier reports the new station, its id is bound to that path, so *play* after a
+        # stop can start it again like a favorite. At most RADIO_PATHS_KEPT ids are kept.
+        self._started_radio: tuple[str, str | None] | None = None
+        self.radio_paths: dict[str, str] = {}
+        # Station paths whose name is being read or could not be read (see _read_station_name).
+        # Station paths whose name is being read or could not be read on this connection: not asked again on
+        # every report. Insertion-ordered, at most RADIO_PATHS_KEPT, and emptied when the connection is lost.
+        self._station_reads: dict[str, None] = {}
+        # Favorites read again after a start that gave none (see async_refresh_favorites).
+        self._favorites_retries = 0
+        self._favorites_retry: Callable[[], None] | None = None
+        self._favorites_read = False  # a list (even an empty one) was accepted once
+        # Repair issue when the amplifier has not answered for a long time (see _watch_unreachable).
+        self._unreachable_timer: Callable[[], None] | None = None
         # Set by a refresh (homeassistant.update_entity) while the listener waits to reconnect.
         self._reconnect_now = asyncio.Event()
         # Pending position check after a seek (cancel callback), see position_seeked().
@@ -104,21 +137,22 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
         """Read the static facts; fall back to the copy saved at the last start.
 
         Off at the mains (e.g. a power strip switched off at night) while Home
-        Assistant starts: set up from the saved copy, show the amplifier as off
-        and let the listener connect as soon as it is back.
+        Assistant starts: set up from the saved copy, show the amplifier as
+        unavailable and let the listener connect as soon as it is back.
         """
+        await self._async_load_cache()
         try:
             self.sources = await self.client.sources()
             self.volume_max = await self.client.volume_max()
             self.firmware = await self.client.firmware()
         except HegelConnectionError as err:
-            if not self._load_cache():
+            if not self._use_cache():
                 raise UpdateFailed(str(err)) from err
             _LOGGER.info("Hegel at %s not reachable; starting from saved data", self.client.host)
         except HegelError as err:
             raise UpdateFailed(str(err)) from err
         else:
-            self._save_cache()
+            await self._async_save_cache()
             await self.async_refresh_favorites()
         # Also when started offline: the favorites are then read on connecting
         # (async_listen) and refreshed by this timer like normal.
@@ -126,6 +160,10 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
             async_track_time_interval(self.hass, self._async_favorites_tick, FAVORITES_INTERVAL)
         )
         self.config_entry.async_on_unload(self._cancel_seek_check)
+        self.config_entry.async_on_unload(self._cancel_favorites_retry)
+        self.config_entry.async_on_unload(self._clear_unreachable)
+        if self.started_offline:
+            self._watch_unreachable()
         saved = await self._volume_store.async_load()
         saved = saved or {}
         # Earlier dev versions saved the volumes alone, without the "volumes" key.
@@ -138,63 +176,279 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
         if self.connected:
             await self.async_refresh_favorites()
 
-    async def async_refresh_favorites(self) -> None:
-        """Re-read the radio favorites (they change only in the Hegel Control app)."""
+    async def async_refresh_favorites(self, raise_errors: bool = False) -> None:
+        """Re-read the radio favorites (they change only in the Hegel Control app).
+
+        ``raise_errors``: for a press of the button, which tells the user when the amplifier refuses.
+        """
         try:
             favorites = await self.client.favorites()
         except HegelError as err:
             _LOGGER.debug("Radio favorites not available: %s", err)
+            self._retry_favorites()  # the last good list stays
+            if raise_errors:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="command_failed",
+                    translation_placeholders={"error": str(err)},
+                ) from err
             return
+        # Right after power-on the amplifier can answer before its cloud part is ready and give an empty list:
+        # keep what is known and read again in a moment instead. Only when favorites were seen before or none
+        # was read yet: an amplifier that really has none is not asked again and again.
+        if not favorites and (self.favorites or not self._favorites_read) and self._retry_favorites():
+            return
+        self._favorites_read = True
+        self._favorites_retries = 0
+        self._cancel_favorites_retry()
         if favorites != self.favorites:
             self.favorites = favorites
             if self.data is not None:
                 self.async_update_listeners()
 
-    def _save_cache(self) -> None:
+    def _retry_favorites(self) -> bool:
+        """Read the favorites again in a moment; False once the retries are used up (the answer then counts)."""
+        if self._favorites_retries >= FAVORITES_RETRIES:
+            self._favorites_retries = 0
+            return False
+        self._favorites_retries += 1
+        if self._favorites_retry is None:
+
+            async def _again(_now: datetime) -> None:
+                self._favorites_retry = None
+                if self.connected:
+                    await self.async_refresh_favorites()
+                else:
+                    self._favorites_retries = 0  # gone again: reading on reconnect starts afresh
+
+            self._favorites_retry = async_call_later(self.hass, FAVORITES_RETRY_DELAY, _again)
+        return True
+
+    # ------------------------------------------------------------ repair issue
+
+    @property
+    def _issue_id(self) -> str:
+        return f"unreachable_{self.config_entry.entry_id}"
+
+    def _watch_unreachable(self) -> None:
+        """Gone: raise a repair issue if the amplifier still does not answer after UNREACHABLE_ISSUE_AFTER.
+
+        Longer than a night or a weekend without power, so a power strip switched off at night raises none.
+        """
+        if self._unreachable_timer is not None:
+            return
+
+        @callback  # in the event loop: the issue registry may not be touched from another thread
+        def _raise(_now: datetime) -> None:
+            self._unreachable_timer = None
+            if self.connected:
+                return
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                self._issue_id,
+                is_fixable=False,
+                is_persistent=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key="unreachable",
+                translation_placeholders={
+                    "name": self.config_entry.title,
+                    "host": self.client.host,
+                    "hours": str(round(UNREACHABLE_ISSUE_AFTER.total_seconds() / 3600)),
+                },
+            )
+
+        self._unreachable_timer = async_call_later(self.hass, UNREACHABLE_ISSUE_AFTER, _raise)
+
+    def _clear_unreachable(self) -> None:
+        """Answering again (or unloaded): no timer, no issue."""
+        if self._unreachable_timer is not None:
+            self._unreachable_timer()
+            self._unreachable_timer = None
+        ir.async_delete_issue(self.hass, DOMAIN, self._issue_id)
+
+    def _cancel_favorites_retry(self) -> None:
+        if self._favorites_retry is not None:
+            self._favorites_retry()
+            self._favorites_retry = None
+
+    async def _async_load_cache(self) -> None:
+        """Read the saved copy; once, move one that older versions kept in the config entry into the Store."""
+        self._cache = await self._cache_store.async_load() or {}
+        entry = self.config_entry
+        if CACHE_KEY not in entry.data:
+            return
+        old = entry.data[CACHE_KEY]
+        if not self._cache and isinstance(old, dict):
+            self._cache = dict(old)
+            await self._cache_store.async_save(self._cache)
+        data = {key: value for key, value in entry.data.items() if key != CACHE_KEY}
+        self.hass.config_entries.async_update_entry(entry, data=data)
+
+    async def _async_save_cache(self) -> None:
         cache = {
             "sources": [[s.index, s.name] for s in self.sources],
             "volume_max": self.volume_max,
             "firmware": self.firmware,
         }
-        entry = self.config_entry
-        if entry.data.get(CACHE_KEY) != cache:
-            self.hass.config_entries.async_update_entry(entry, data={**entry.data, CACHE_KEY: cache})
+        if cache != self._cache:
+            self._cache = cache
+            await self._cache_store.async_save(cache)
 
-    def _load_cache(self) -> bool:
-        cache = self.config_entry.data.get(CACHE_KEY)
+    def _use_cache(self) -> bool:
+        cache = self._cache
         if not cache or not cache.get("sources"):
             return False
         self.sources = [HegelSource(int(i), str(n)) for i, n in cache["sources"]]
         self.volume_max = int(cache.get("volume_max") or 100)
         self.firmware = cache.get("firmware")
-        self.started_offline = True
+        self.started_offline = self._static_stale = True
         return True
+
+    async def _async_refresh_static(self) -> None:
+        """The amplifier answers again: read the inputs, volume range and firmware it has now.
+
+        New inputs (another firmware) reload the integration once, because entities are made per input;
+        a new firmware version goes to the device. A failed read keeps what is known and tries next time.
+        """
+        try:
+            sources = await self.client.sources()
+            volume_max = await self.client.volume_max()
+            firmware = await self.client.firmware()
+        except HegelError as err:
+            _LOGGER.debug("Inputs and firmware of %s not read again: %s", self.client.host, err)
+            return
+        self._static_stale = False
+        reload = bool(sources) and [(s.index, s.name) for s in sources] != [(s.index, s.name) for s in self.sources]
+        old_firmware = self.firmware
+        self.sources = sources or self.sources
+        self.volume_max = volume_max
+        # firmware() gives None when that one read fails: keep the version that is known then.
+        self.firmware = firmware = firmware or old_firmware
+        self.started_offline = False
+        await self._async_save_cache()
+        if firmware != old_firmware:
+            registry = dr.async_get(self.hass)
+            for device in dr.async_entries_for_config_entry(registry, self.config_entry.entry_id):
+                registry.async_update_device(device.id, sw_version=firmware)
+        if reload:
+            _LOGGER.info("Inputs of Hegel at %s changed; reloading", self.client.host)
+            self.hass.config_entries.async_schedule_reload(self.config_entry.entry_id)
 
     async def _async_update_data(self) -> HegelState:
         # Every entity shares this refresh, so homeassistant.update_entity on any of them lands here.
         self.request_reconnect()
+        first, self._first_read = self._first_read, False
         try:
-            return self._carry_over(await self.client.fetch_state())
+            state = self._carry_over(await self.client.fetch_state())
         except HegelConnectionError as err:
             if self.started_offline or self.data is not None:
-                # Not reachable: shown as off (connected stays False), not unavailable.
+                # Not reachable: keep the last data; the entities are unavailable while connected is False.
                 return self.data or HegelState()
             raise UpdateFailed(str(err)) from err
         except HegelError as err:
             raise UpdateFailed(str(err)) from err
+        if first and not self.connected:
+            # The first read at setup worked, so the amplifier answers: do not show the entities as
+            # unavailable for the moment until the listener has subscribed. Only this first read:
+            # a later one (update_entity) leaves "connected" to the listener, which also reads the
+            # favorites when it connects.
+            _LOGGER.info("Connected to Hegel at %s", self.client.host)
+            self.connected = True
+            self._clear_unreachable()
+        return state
 
     def _carry_over(self, state: HegelState) -> HegelState:
         """Keep what a fresh read cannot know (the last streaming service)."""
         if self.data is not None and not state.last_service:
             state.last_service = self.data.last_service
-        if self.data is not None and state.last_radio_id is None and state.player.state not in ACTIVE_STATES:
-            state.last_radio_id = self.data.last_radio_id
+        # The last station stays unless something else really plays (not a Cast message; cast music does count).
+        something_else = state.player.state in ("playing", "paused") and not state.player.is_cast_message
+        if self.data is not None and state.last_radio_id is None and not something_else:
+            state.last_radio_id, state.last_radio_path = self.data.last_radio_id, self.data.last_radio_path
+        self._read_station_name(state)
         return state
 
+    def _read_station_name(self, state: HegelState) -> None:
+        """Read the name of a station that plays without one, once per station.
+
+        Seen on an H150: a station played from *Recently played* reports the history list instead of the
+        station (no name), so the station name and its programme names looked like songs. The station's own
+        path (the track path) gives the name.
+        """
+        player = state.player
+        path = player.track_path
+        if (
+            not player.is_radio
+            or player.station
+            or not path
+            or path in self.client.station_titles
+            or path in self._station_reads
+        ):
+            return
+        self._station_reads[path] = None
+        while len(self._station_reads) > RADIO_PATHS_KEPT:
+            self._station_reads.pop(next(iter(self._station_reads)))
+        self.config_entry.async_create_task(self.hass, self._async_read_station_name(path))
+
+    async def _async_read_station_name(self, path: str) -> None:
+        try:
+            data = await self.client.get_raw(path)
+        except HegelError as err:
+            _LOGGER.debug("Could not read the station name of %s: %s", path, err)
+            return  # stays in _station_reads: not asked again on every report until the connection is lost
+        title = data.get("title") if isinstance(data, dict) else None
+        if not isinstance(title, str) or not title:
+            return
+        names = self.client.station_titles
+        names[path] = title
+        self._station_reads.pop(path, None)
+        while len(names) > RADIO_PATHS_KEPT:
+            names.pop(next(iter(names)))
+        state = self.data
+        if state is not None and state.player.track_path == path:
+            state.player.known_station = title
+            self.async_set_updated_data(state)
+
     def last_radio_path(self) -> str | None:
-        """Path of the favorite that played last, if radio was the last thing played."""
+        """Path of the station that played last, if radio was the last thing played.
+
+        A favorite, a station Home Assistant started by its path (search, media browser), or else the path the
+        amplifier reported for the station (any station, also after a restart of Home Assistant).
+        """
         radio_id = self.data.last_radio_id if self.data is not None else None
-        return next((f["path"] for f in self.favorites if radio_id and f["id"] == radio_id and f["path"]), None)
+        if not radio_id or self.data is None:
+            return None
+        favorite = next((f["path"] for f in self.favorites if f["id"] == radio_id and f["path"]), None)
+        return favorite or self.radio_paths.get(radio_id) or self.data.last_radio_path
+
+    def radio_started(self, path: str) -> None:
+        """Home Assistant started ``path`` (an internet radio path); bind it once the station plays."""
+        self._started_radio = (path, self.data.last_radio_id if self.data is not None else None)
+
+    def radio_not_started(self, path: str) -> None:
+        """The amplifier refused to start ``path``: do not bind a station started later to it."""
+        if self._started_radio is not None and self._started_radio[0] == path:
+            self._started_radio = None
+
+    def _bind_started_radio(self, state: HegelState) -> None:
+        if self._started_radio is None:
+            return
+        if state.player.state in ("playing", "paused") and not state.player.is_radio:
+            # What was started is no station (a podcast episode), or something else took over: forget it.
+            # Not while buffering: a station starts with a report without the radio mark (seen on an H150).
+            self._started_radio = None
+            return
+        if not state.last_radio_id:
+            return
+        path, before = self._started_radio
+        if state.last_radio_id == before:
+            return  # still the station from before the command
+        self._started_radio = None
+        self.radio_paths.pop(state.last_radio_id, None)
+        self.radio_paths[state.last_radio_id] = path
+        while len(self.radio_paths) > RADIO_PATHS_KEPT:
+            self.radio_paths.pop(next(iter(self.radio_paths)))
 
     # ------------------------------------------------------------------ push
 
@@ -236,6 +490,9 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
                 state = self._carry_over(await self.client.fetch_state())
                 if not self.connected:
                     _LOGGER.info("Connected to Hegel at %s", self.client.host)
+                    self._clear_unreachable()
+                    if self._static_stale:
+                        await self._async_refresh_static()
                     if not self.favorites:
                         self.config_entry.async_create_task(self.hass, self.async_refresh_favorites())
                 self.connected = True
@@ -274,17 +531,24 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
                 backoff = await self._backoff_wait(backoff)
 
     async def _async_connection_lost(self, reason: str) -> None:
-        """Show the amplifier as off (not unavailable) until it answers again."""
+        """Mark the amplifier as gone until it answers again: its entities turn unavailable."""
         if self.connected:
             _LOGGER.warning("Lost connection to Hegel at %s: %s", self.client.host, reason)
-            # Not unavailable: the media player shows off and the network
-            # sensor off (switched off at the mains, unplugged, network down).
+            # Switched off at the mains, unplugged or network down: the network sensor goes off and
+            # the entities that need the amplifier become unavailable (standby is not this).
             self.connected = False
+            self._static_stale = True
+            self._watch_unreachable()
+            self._cancel_favorites_retry()
+            self._favorites_retries = 0
+            # A name that could not be read (a hiccup) is tried again after the reconnect.
+            self._station_reads.clear()
             self.async_update_listeners()
 
     def _apply(self, events: list[dict[str, Any]]) -> None:
         state = self.data or HegelState()
         was_on = state.is_on
+        old_title = state.player.title
         changed = False
         player_changed = False
         volume_changed = False
@@ -299,6 +563,9 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
                 changed |= applied
                 player_changed |= applied and path == PATH_PLAYER
                 volume_changed |= applied and path == PATH_VOLUME
+        if player_changed and state.player.title != old_title:
+            # One line per track change, so a log can show what the play time read right after it gave.
+            _LOGGER.debug("Track changed: %r -> %r", old_title, state.player.title)
         # Just after a seek the amplifier is still buffering; the seek check reads the position.
         if player_changed and state.is_on and self._seek_check is None:
             if state.player.duration:
@@ -311,6 +578,9 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
         if volume_changed:
             # Only a volume change counts: right after a switch the amplifier still reports the old volume.
             self._remember(state)
+        if player_changed:
+            self._bind_started_radio(state)
+            self._read_station_name(state)
         if changed:
             self.async_set_updated_data(state)
 
@@ -401,6 +671,7 @@ class HegelCoordinator(DataUpdateCoordinator[HegelState]):
         except HegelError as err:
             _LOGGER.debug("Play time not available: %s", err)
             return
+        _LOGGER.debug("Play time read: %r ms (%r)", value, self.data.player.title if self.data else None)
         if self.data is not None:
             self.data.set_play_time(value)
             self.async_set_updated_data(self.data)

@@ -25,6 +25,7 @@ Quick check: on a streaming model `http://<amplifier-address>/webclient/` opens 
 
 Own an H400 or H600? Please [send a model report](https://github.com/Elpea-byte/ha-hegel-connect/issues/new?template=model_report.yml), even if everything works. It takes five minutes and helps everyone. A report on more services of an H200 is welcome too: only status, artwork, track info and pause/play were confirmed there.
 
+<!-- ha-marketplace:exclude-start -->
 ## Install
 
 Needs Home Assistant 2025.4 or newer (developed and tested on 2026.11). Hegel Connect is in the default list of HACS, so you can search for it by name. Home Assistant 2026.11 replaced HACS with a built-in **Marketplace** (Settings > Marketplace); both use the same repositories.
@@ -41,6 +42,8 @@ The button opens this repository on your own Home Assistant (you enter its addre
 - **Manual:** copy `custom_components/hegel_connect` to the `custom_components` folder of your Home Assistant configuration and restart.
 
 Updating to Home Assistant 2026.11 carries your HACS installs and custom repositories over to the Marketplace by itself.
+
+<!-- ha-marketplace:exclude-end -->
 
 ## Set up
 
@@ -63,12 +66,13 @@ You get one device with a **media player** (power, volume, mute, inputs, playbac
 | [Start volume per input and remember volume](https://github.com/Elpea-byte/ha-hegel-connect/blob/main/docs/volume-per-input.md) | The volume that is set when Home Assistant switches input |
 | [Auto standby](https://github.com/Elpea-byte/ha-hegel-connect/blob/main/docs/auto-standby.md) | The amplifier's own idle timer (5, 10 or 20 minutes). New in 0.7 |
 | [Now-playing event](https://github.com/Elpea-byte/ha-hegel-connect/blob/main/docs/now-playing.md) | One event per new track, for listening logs and notifications. New in 0.7 |
+| [Reconnect and Refresh radio favorites](https://github.com/Elpea-byte/ha-hegel-connect/blob/main/docs/REFERENCE.md#entities) | Two buttons: try to reach the amplifier now, and read the radio favorites now. New in 0.8 |
 
-**Inputs:** Settings > Devices & services > Hegel Connect > *Configure* lets you hide inputs you do not use and give inputs your own name, for example *RCA* → *TV*. This only changes how Home Assistant shows them; automations can still use the amplifier's own names. If you save the options through the API or a script instead of the form, send `hidden_sources` again with the new names; leaving it out shows the hidden inputs again.
+**Inputs:** Settings > Devices & services > Hegel Connect > *Configure* lets you hide inputs you do not use and give inputs your own name, for example *RCA* → *TV*. This only changes how Home Assistant shows them; automations can still use the amplifier's own names. Renaming reloads the integration once, so the start volume entities get the new name.
 
 **Maximum volume** is a number on the device page. Home Assistant never makes the volume louder than it; the amplifier's own remote and knob are not limited. Set it to protect your speakers and ears. [More about it](https://github.com/Elpea-byte/ha-hegel-connect/blob/main/docs/volume-per-input.md#maximum-volume).
 
-**Automate:** [five blueprints](https://github.com/Elpea-byte/ha-hegel-connect/blob/main/docs/blueprints.md) with one-click import (reconnect after a smart plug, radio at a set time, standby when idle, lower volume at night, log what plays, new in 0.7), [examples](https://github.com/Elpea-byte/ha-hegel-connect/blob/main/docs/examples.md), and a recipe to [put the amplifier back after an announcement](https://github.com/Elpea-byte/ha-hegel-connect/blob/main/docs/announcements.md).
+**Automate:** [blueprints](https://github.com/Elpea-byte/ha-hegel-connect/blob/main/docs/blueprints.md) with one-click import (reconnect after a smart plug, radio at a set time, standby when idle, lower volume at night, log what plays; new in 0.8: follow the TV, switch on with the smart plug, a sleep timer, an announcement that puts the amplifier back, and save what is playing to a to-do list), [examples](https://github.com/Elpea-byte/ha-hegel-connect/blob/main/docs/examples.md), and a recipe to [put the amplifier back after an announcement](https://github.com/Elpea-byte/ha-hegel-connect/blob/main/docs/announcements.md).
 
 ## Troubleshooting
 
@@ -95,16 +99,16 @@ Then open an [issue](https://github.com/Elpea-byte/ha-hegel-connect/issues/new/c
 | *Configure* says the inputs are not known yet | Hegel Connect has not read the inputs yet: wait until the amplifier is connected and try again. Expected from the code; not tried. |
 | Now playing and the stream sensors are empty | They only show something on the network input (the media player is *on* on other inputs). If it stays empty on the network input, a new firmware may have renamed it: please open an issue. |
 
-**Amplifier switched off at the mains or unplugged?** When it comes back, Home Assistant normally notices within a minute (it retries after 5, 10, 20, 40 and then every 60 seconds). To reconnect at once, call `homeassistant.update_entity` on any Hegel Connect entity (for example `media_player.hegel_h150`), or use the blueprint *Smart plug: reconnect at once*. It only helps once the amplifier answers on the network again: right after power-on it needs about 20 to 45 seconds to start (on an H150).
+**Amplifier switched off at the mains or unplugged?** When it comes back, Home Assistant normally notices within a minute (it retries after 5, 10, 20, 40 and then every 60 seconds). To reconnect at once, call `homeassistant.update_entity` on any Hegel Connect entity (for example `media_player.hegel_h150`), press the *Reconnect* button (disabled by default; new in 0.8), or use the blueprint *Smart plug: reconnect at once*. If it does not answer for 24 hours, a repair issue says so under Settings > Repairs (new in 0.8). It only helps once the amplifier answers on the network again: right after power-on it needs about 20 to 45 seconds to start (on an H150).
 
 ## Features
 
 - **Control:** power (on and network standby), volume and mute with a maximum Home Assistant never exceeds, inputs read from the amplifier (hide and rename them), reliable input switching (waits until the amplifier is on and checks the input stays selected).
 - **Playback:** play, pause, next, previous, stop, seek, shuffle and repeat, only where the current [streaming service allows it](https://github.com/Elpea-byte/ha-hegel-connect/blob/main/docs/streaming-services.md).
-- **Media browser:** your radio favorites, all internet radio, media servers (UPnP/DLNA, for example a NAS), a USB stick in the amplifier (not tested yet) and recently played, and a search for internet radio through the action `media_player.search_media` (new in 0.7; Home Assistant's own media browser has no search box yet, but cards and Assist that use the action do). Nothing to set up.
+- **Media browser:** your radio favorites, all internet radio, media servers (UPnP/DLNA, for example a NAS), a USB stick in the amplifier (not tested yet) and recently played, podcasts (open a podcast to pick an episode; new in 0.8), and a search for internet radio and podcasts through the action `media_player.search_media` (radio new in 0.7, podcasts new in 0.8; Home Assistant's own media browser has no search box yet, but cards and Assist that use the action do). Nothing to set up.
 - **Radio favorite select** and a **radio favorites sensor** with the station logos, for automations, voice and dashboard cards.
 - **Now playing:** title, artist, album, cover art, service, length and position; sensors for audio quality (Hi-Res, CD, Lossless, Lossy, DSD), codec, sample rate, bit depth and bitrate.
-- **Status you can trust:** instant updates (local push), a network sensor that tells standby from switched off at the mains, starts while the amplifier is off at the mains, a fixed-volume indicator.
+- **Status you can trust:** instant updates (local push), a network sensor that tells standby from switched off at the mains (then the other entities are *unavailable*, new in 0.8), starts while the amplifier is off at the mains, a fixed-volume indicator.
 - **Setup:** found automatically, older models recognised, diagnostics without IP address or device ids, English, Dutch, Norwegian (Bokmål), German, French and Spanish.
 
 ## Reference
@@ -113,7 +117,7 @@ Then open an [issue](https://github.com/Elpea-byte/ha-hegel-connect/issues/new/c
 - **How it works:** the same local web API as the amplifier's own web page and the Hegel Control app (`/api/getData`, `/api/setData` and a long-polling event queue). Nothing leaves your network. The amplifier's local API has no password: Hegel Connect checks that a device really is your amplifier (its id) before using a new address, but a device that imitates the whole Hegel API cannot be told apart, so keep the amplifier on a trusted network.
 - **Known limitations:** Spotify Connect only allows pause (no next/previous/stop; use the Spotify app). Radio favorites are managed in the Hegel Control app. No network command is known for the DAC and display buttons of the remote. The network input is recognised by its name "Network"; if a future firmware renames it, now playing stays empty (please open an issue). Home Assistant's built-in *Hegel Amplifier* integration may show a streaming model as *Discovered*: choose *Ignore*.
 - **Related:** [hegel-home-assistant](https://github.com/zerostorypoints/hegel-home-assistant) (`hegel_streaming`, MIT) targets the same amplifiers through the same local API; discovery on the `manufacturer`/`uuid` records and reading the id from `systemmanager:systemMember` were inspired by it. Do not install both for the same amplifier: Home Assistant would offer it twice.
-- **Development:** the client in `custom_components/hegel_connect/api.py` has no Home Assistant dependencies and may move to its own package later. Tests replay a real H150 recording (`tests/fixtures/h150_session.json`): `pip install -r requirements_test.txt` and `pytest`. See [CONTRIBUTING.md](https://github.com/Elpea-byte/ha-hegel-connect/blob/main/CONTRIBUTING.md); AI coding agents: [AGENTS.md](https://github.com/Elpea-byte/ha-hegel-connect/blob/main/AGENTS.md).
+- **Development:** the client in `custom_components/hegel_connect/api.py` has no Home Assistant dependencies; it moves to its own package on PyPI in 0.9 (see the roadmap). Tests replay a real H150 recording (`tests/fixtures/h150_session.json`): `pip install -r requirements_test.txt` and `pytest`. See [CONTRIBUTING.md](https://github.com/Elpea-byte/ha-hegel-connect/blob/main/CONTRIBUTING.md); AI coding agents: [AGENTS.md](https://github.com/Elpea-byte/ha-hegel-connect/blob/main/AGENTS.md).
 
 ## Why this project
 
@@ -129,7 +133,7 @@ Hegel Connect is free and stays free. If it makes your listening a bit easier yo
 
 Hegel Connect is a hobby project, shared for free and **used at your own risk**. It is provided "as is", without any warranty, and the maintainer and contributors are **not liable for any damage** to your amplifier, speakers, hearing, other equipment or data, or for any other loss, however caused. See the [MIT license](https://github.com/Elpea-byte/ha-hegel-connect/blob/main/LICENSE) for the full terms.
 
-Hegel Connect only uses the amplifier's own local API, the same one the Hegel Control app and the amplifier's web page use. It makes no firmware or configuration changes; it only switches power, input, volume, mute and playback, like the app does. Volume commands from Home Assistant (including your automations) can be loud: set **Maximum volume** on the device page to protect your speakers and ears.
+Hegel Connect only uses the amplifier's own local API, the same one the Hegel Control app and the amplifier's web page use. It makes no firmware changes, and it changes no setting of the amplifier except the optional *Auto standby* timer when you set it; otherwise it only switches power, input, volume, mute and playback, like the app does. Volume commands from Home Assistant (including your automations) can be loud: set **Maximum volume** on the device page to protect your speakers and ears.
 
 This is not an official Hegel product, and Hegel Music Systems AS does not support it. For problems with the integration, open an issue here, not with Hegel support.
 

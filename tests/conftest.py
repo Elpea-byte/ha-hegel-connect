@@ -50,6 +50,8 @@ class FakeHegel:
         self.searches: list[tuple[str, str]] = []
         self.values = {path: snapshot_value(path) for path in FIXTURE["snap"]}
         self._events: asyncio.Queue = asyncio.Queue()
+        self.track_titles: dict[str, str] = {}
+        self.station_titles: dict[str, str] = {}
 
     def _check(self) -> None:
         if not FakeHegel.reachable:
@@ -86,7 +88,7 @@ class FakeHegel:
         self._check()
         from custom_components.hegel_connect.api import HegelState
 
-        state = HegelState()
+        state = HegelState(track_titles=self.track_titles, station_titles=self.station_titles)
         for path in EVENT_PATHS:
             if path in self.values:
                 state.apply_event(path, self.values[path])
@@ -199,7 +201,7 @@ class FakeHegel:
     rows: ClassVar[dict[str, dict]] = {}
     raw: ClassVar[dict[str, dict]] = {}
 
-    async def get_rows(self, path: str, start: int = 0, count: int = 50) -> dict:
+    async def get_rows(self, path: str, start: int = 0, count: int = 50, timeout: float | None = None) -> dict:
         data = FakeHegel.rows.get(path, {"rows": [], "roles": {"title": path}})
         rows = data.get("rows", [])
         return {**data, "rows": rows[start : start + count], "rowsCount": len(rows)}
