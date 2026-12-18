@@ -30,7 +30,7 @@
       "modelName": "H600"
     }
   ],
-  "version": "0.7.0",
+  "version": "0.8.0",
   "zeroconf": [
     {
       "type": "_sues800device._tcp.local.",

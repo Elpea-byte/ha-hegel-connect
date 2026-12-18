@@ -18,7 +18,7 @@ Facts about what Hegel Connect creates and does, in one place. For setup and eve
 | State | Meaning |
 | :---- | :---- |
 | `off` | The amplifier is in standby (it still answers on the network) |
-| `unavailable` | The amplifier does not answer at all: switched off at the mains, unplugged or the network is down; `binary_sensor.hegel_h150_network` is then `off`. *New in 0.8, not released yet: in 0.7 and older this was `off` too* |
+| `unavailable` | The amplifier does not answer at all: switched off at the mains, unplugged or the network is down; `binary_sensor.hegel_h150_network` is then `off`. *New in 0.8: in 0.7 and older this was `off` too* |
 | `on` | The amplifier is on and an input other than the network input is selected (it cannot tell whether that input plays) |
 | `idle`, `playing`, `paused`, `buffering` | Only on the network input. `buffering` is also reported while the amplifier switches to a new track or service |
 
@@ -62,10 +62,10 @@ Features: next, previous, seek, shuffle, repeat and stop are only offered while 
 | `switch.hegel_h150_remember_volume_per_input` | `remember_volume` | no | config | `on` or `off` |
 | `select.hegel_h150_auto_standby` | `auto_standby` | no | config | `off`, `5_min`, `10_min`, `20_min` (the amplifier's own list); `unavailable` while not connected or when the amplifier does not have the setting |
 | `event.hegel_h150_now_playing` | `now_playing` | no | | event type `track_changed`, see below |
-| `button.hegel_h150_reconnect` | `reconnect` | no | diagnostic | press to try to reach the amplifier now, the same as `homeassistant.update_entity`; always available (new in 0.8, not released yet) |
-| `button.hegel_h150_refresh_radio_favorites` | `refresh_favorites` | no | config | press to read the radio favorites now instead of at the next six-hourly read; an error when the amplifier refuses (new in 0.8, not released yet) |
+| `button.hegel_h150_reconnect` | `reconnect` | no | diagnostic | press to try to reach the amplifier now, the same as `homeassistant.update_entity`; always available (new in 0.8) |
+| `button.hegel_h150_refresh_radio_favorites` | `refresh_favorites` | no | config | press to read the radio favorites now instead of at the next six-hourly read; an error when the amplifier refuses (new in 0.8) |
 
-**When the amplifier does not answer at all** (switched off at the mains, unplugged, network down), the media player, the stream sensors, *Fixed volume*, the radio favorite select and auto standby are `unavailable`. These stay available: the network sensor (it is `off` then), the radio favorites sensor (the saved list), *Maximum volume*, the start volumes and *Remember volume per input* (their values are kept in Home Assistant), the *Reconnect* button, and the now-playing event (so the next track after the night is not mistaken for a repeat). Standby is not "gone": the amplifier still answers, the media player is `off` and everything is available. *New in 0.8, not released yet: in 0.7 and older the media player showed `off` and the sensors `unknown`.* The optional entities are enabled under the device page's disabled entities.
+**When the amplifier does not answer at all** (switched off at the mains, unplugged, network down), the media player, the stream sensors, *Fixed volume*, the radio favorite select and auto standby are `unavailable`. These stay available: the network sensor (it is `off` then), the radio favorites sensor (the saved list), *Maximum volume*, the start volumes and *Remember volume per input* (their values are kept in Home Assistant), the *Reconnect* button, and the now-playing event (so the next track after the night is not mistaken for a repeat). Standby is not "gone": the amplifier still answers, the media player is `off` and everything is available. *New in 0.8: in 0.7 and older the media player showed `off` and the sensors `unknown`.* The optional entities are enabled under the device page's disabled entities.
 
 ### Standard attributes of the media player
 
@@ -84,7 +84,7 @@ The dashboards rely on these. They describe what plays and are `null` unless the
 | `shuffle`, `repeat` | The play mode | Not the network input |
 | `volume_level`, `is_volume_muted` | Volume (0 to 1) and mute | Not read yet |
 
-**Internet radio** (new in 0.8, not released yet): a station sends artist and title as one text. The media player now shows them split, as the now-playing event already did: `media_artist` and `media_title` (`Run - SNOW PATROL` from Qmusic gives artist `SNOW PATROL` and title `Run`), and `media_channel` is the station. A stream code such as `commercial-in` shows the station as the title; a programme name (`Qmusic nieuws`) or a text without a dash stays as it is, without an artist. Before 0.8, `media_title` was the whole text and `media_artist` empty.
+**Internet radio** (new in 0.8): a station sends artist and title as one text. The media player now shows them split, as the now-playing event already did: `media_artist` and `media_title` (`Run - SNOW PATROL` from Qmusic gives artist `SNOW PATROL` and title `Run`), and `media_channel` is the station. A stream code such as `commercial-in` shows the station as the title; a programme name (`Qmusic nieuws`) or a text without a dash stays as it is, without an artist. Before 0.8, `media_title` was the whole text and `media_artist` empty.
 
 ### The radio favorites sensor
 
@@ -96,7 +96,7 @@ The dashboards rely on these. They describe what plays and are `null` unless the
 
 ### The now-playing event
 
-Event type `track_changed`, with the attributes `title`, `artist`, `album`, `image_url`, `service`, `spotify_uri`, `spotify_album_uri`, `spotify_artist_uri`, `spotify_playlist_uri` (Spotify only, otherwise null; the playlist only when it plays from one), `station`, `source` (the shown input name), `audio_quality`, `codec`, `sample_rate`, `bit_depth`, `bitrate`, `is_radio`, `duration` (seconds, null for radio), `playback_source` (the album or playlist name the service reports; a NAS reports none) and `channels` (number of audio channels, when reported; all three new in 0.8, not released yet). A value the amplifier does not report is null. When the first report of a new track lacks its audio quality, codec, album, length or (radio) station name, the event waits up to 1.5 seconds for them and fires once (new in 0.8, not released yet). Details and examples: [now playing](now-playing.md).
+Event type `track_changed`, with the attributes `title`, `artist`, `album`, `image_url`, `service`, `spotify_uri`, `spotify_album_uri`, `spotify_artist_uri`, `spotify_playlist_uri` (Spotify only, otherwise null; the playlist only when it plays from one), `station`, `source` (the shown input name), `audio_quality`, `codec`, `sample_rate`, `bit_depth`, `bitrate`, `is_radio`, `duration` (seconds, null for radio), `playback_source` (the album or playlist name the service reports; a NAS reports none) and `channels` (number of audio channels, when reported; all three new in 0.8). A value the amplifier does not report is null. When the first report of a new track lacks its audio quality, codec, album, length or (radio) station name, the event waits up to 1.5 seconds for them and fires once (new in 0.8). Details and examples: [now playing](now-playing.md).
 
 ## Actions
 
@@ -115,7 +115,7 @@ What works, and when an action is refused (the errors are listed at the end of t
 | `media_player.media_seek` | Where the service allows it (media server, USB) | Not offered with Spotify or radio |
 | `media_player.shuffle_set`, `repeat_set` | Where the source offers that combination | `play_mode_not_allowed` |
 | `media_player.play_media` | `media_content_type: hegel_path` with an id from the media browser | `not_playable` for the browser roots, `unknown_media` for a broken track id |
-| `media_player.search_media` (new in 0.7) | Searches internet radio on the amplifier (matching radio favorites first; stations with the same name get their slogan, or else their bitrate, in brackets when that tells them apart, new in 0.8, not released yet); a found station starts with `play_media`. Assist's "play <station>" uses it. With `media_filter_classes: [podcast]` (or `episode`) it searches podcasts instead, and with both radio and podcast classes it gives stations first, then podcasts (new in 0.8, not released yet). Without a filter, or with `channel` or `music`, it searches radio only; a filter the amplifier cannot search (`album`, `artist`, `track`) finds nothing. A podcast is a folder (`media_class: podcast`): browse it to its *Episodes*, which can be opened (pick an `episode`) or played as a whole. Needs a Home Assistant version that has the action (a newer one than 2025.4; older ones do not offer it). Home Assistant's own media browser has no search box (2026.11) | `search_failed` when the amplifier cannot search at all; when only one of the two searches fails, the other's results are given |
+| `media_player.search_media` (new in 0.7) | Searches internet radio on the amplifier (matching radio favorites first; stations with the same name get their slogan, or else their bitrate, in brackets when that tells them apart, new in 0.8); a found station starts with `play_media`. Assist's "play <station>" uses it. With `media_filter_classes: [podcast]` (or `episode`) it searches podcasts instead, and with both radio and podcast classes it gives stations first, then podcasts (new in 0.8). Without a filter, or with `channel` or `music`, it searches radio only; a filter the amplifier cannot search (`album`, `artist`, `track`) finds nothing. A podcast is a folder (`media_class: podcast`): browse it to its *Episodes*, which can be opened (pick an `episode`) or played as a whole. Needs a Home Assistant version that has the action (a newer one than 2025.4; older ones do not offer it). Home Assistant's own media browser has no search box (2026.11) | `search_failed` when the amplifier cannot search at all; when only one of the two searches fails, the other's results are given |
 | `media_player.browse_media` | Radio favorites, internet radio, media servers, USB, recently played | `browse_failed` when the amplifier cannot open a folder |
 | `select.select_option` on the radio favorite | Starts that station | `command_failed` when the amplifier refuses |
 | `select.select_option` on auto standby | Writes the time to the amplifier and reads it back | `command_failed` when it refuses; `unavailable` while not connected |
@@ -133,7 +133,7 @@ What works, and when an action is refused (the errors are listed at the end of t
 | The input changed | The `source` attribute of the media player (the shown name) |
 | The volume changed | `volume_level` or `volume_raw` of the media player |
 | Quality of what plays | `sensor.hegel_h150_audio_quality` |
-| Standby or gone | The media player is `off` in standby and `unavailable` when gone; `binary_sensor.hegel_h150_network` is `on` in standby and `off` when gone (new in 0.8, not released yet; before, the media player was `off` in both cases) |
+| Standby or gone | The media player is `off` in standby and `unavailable` when gone; `binary_sensor.hegel_h150_network` is `on` in standby and `off` when gone (new in 0.8; before, the media player was `off` in both cases) |
 | A radio station started | The state of `select.hegel_h150_radio_favorite` |
 
 Home Assistant no longer accepts new device triggers and conditions and points to entity triggers, so Hegel Connect does not add any.
@@ -142,7 +142,7 @@ Home Assistant no longer accepts new device triggers and conditions and points t
 
 | Issue | When | Goes away |
 | :-- | :-- | :-- |
-| `unreachable` | The amplifier has not answered for 24 hours (longer than a night or a weekend without power): check its power, the network and its address (new in 0.8, not released yet) | By itself when the amplifier answers again, and when the integration is unloaded |
+| `unreachable` | The amplifier has not answered for 24 hours (longer than a night or a weekend without power): check its power, the network and its address (new in 0.8) | By itself when the amplifier answers again, and when the integration is unloaded |
 
 ## Errors
 

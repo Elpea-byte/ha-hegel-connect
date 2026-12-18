@@ -32,7 +32,7 @@ There is no fixed schedule. The plan follows what is actually done:
 | :---- | :---- | :---- | :---- |
 | **0.6** | Released (2026-11-07) | Daily use | Done: see the [release](https://github.com/Elpea-byte/ha-hegel-connect/releases/tag/v0.6.0) and the [changelog](../CHANGELOG.md) |
 | **0.7** | Released (2026-11-26) | Features | Done: see the [release](https://github.com/Elpea-byte/ha-hegel-connect/releases/tag/v0.7.0) and the [changelog](../CHANGELOG.md) |
-| **0.8** | Planned | Core behaviour and coverage | The CI fails under 95% coverage; the `test-coverage` rule is done; *unavailable* works as announced |
+| **0.8** | Released (2026-12-18) | Core behaviour and coverage | Done: see the [release](https://github.com/Elpea-byte/ha-hegel-connect/releases/tag/v0.8.0) and the [changelog](../CHANGELOG.md) |
 | **0.9** | Planned | Own library, announcements and the freeze | The library is on PyPI and used by the integration; no `todo` left in `quality_scale.yaml`; every breaking change known today is made or dropped |
 | **1.0** | Planned | Stable | Every `quality_scale.yaml` rule done or exempt; coverage 95% or more; [REFERENCE.md](REFERENCE.md) frozen; every "not tested yet" in the [streaming services table](streaming-services.md) tested on an H150 or removed from the claims; no open bug report for six weeks |
 
@@ -52,7 +52,7 @@ There is no fixed schedule. The plan follows what is actually done:
 - **Built:** the auto-standby select is re-read when the connection returns and every 15 minutes, because the amplifier does not report a change of the setting.
 - **Built:** a round of review points before the release: receiver device class, `media_channel` and `media_content_type`, pictures over `http://` fetched by Home Assistant, some attributes left out of the recorder, limits that follow the volume range, a start volume entity for hidden inputs too, tasks tied to the config entry, offline-safe diagnostics and fixed-volume sensor, `image_url` in the now-playing event, and more robust blueprints. Tried on an H150 (receiver class, channel and station, picture through Home Assistant, recorder, start volume entities, diagnostics, the event filters and the Qmusic order). Seen again on the final code after a restart, with Qmusic. When the audio power strip switched off at night, the integration logged one warning (*Lost connection*) and was connected again the next morning without a restart. Not seen: how the entities look while the amplifier is gone, https from outside the house, a local https picture, and the version words in a title.
 
-**0.8** (planned), core behaviour and coverage:
+**0.8** (released 2026-12-18), core behaviour and coverage:
 
 - **Built:** entities become *unavailable* when the amplifier cannot be reached at all (network standby stays *off*, the network sensor tells them apart); a **breaking change**, listed as one in the changelog. Checked with automated tests; still to be tried on an H150 (a night with the power strip off).
 - **Built:** a repair issue when the amplifier has not answered for 24 hours; it goes away by itself when it answers again (automated tests). **Not planned:** one for an unsupported model, because setup already refuses it.
@@ -131,7 +131,7 @@ There is no fixed schedule. The plan follows what is actually done:
 
 Merged as documentation-only changes whenever they are ready, independent of the versions above:
 
-- **Done:** ready-made blueprints with import buttons ([#31](../../../discussions/31)): ten of them, seven automations and three scripts (five are new in 0.8, not released yet).
+- **Done:** ready-made blueprints with import buttons ([#31](../../../discussions/31)): ten of them, seven automations and three scripts (five are new in 0.8).
 - **Done:** the README is shorter and follows a new user's order, with long sections in `docs/`, and [REFERENCE.md](REFERENCE.md) lists states, entities, attributes and errors, checked by a test.
 - **Open:** a test plan per service on the H150, so the "not tested yet" cells in the [streaming services table](streaming-services.md) get tested or removed: TIDAL and Qobuz Connect, AirPlay, Google Cast, a USB stick, and a media server (NAS) for the now-playing event.
 - **Open:** a dashboard example with a screenshot ([#32](../../../discussions/32)): plain tile cards, a radio favorites grid with logos and the audio-quality badge.

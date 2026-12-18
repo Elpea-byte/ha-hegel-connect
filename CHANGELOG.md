@@ -6,6 +6,8 @@ All notable changes are listed here. Versions follow [semantic versioning](https
 
 Changes on the `dev` branch that are not in a release yet.
 
+## [0.8.0] - 2026-12-18
+
 ### Breaking changes: who is affected and what to do
 
 **One change can break something: entities are *unavailable* while the amplifier is gone.**
@@ -319,7 +321,8 @@ First release. Tested on the H150; H200, H400 and H600 are expected to work.
 - Diagnostics without IP address or device ids.
 - English, Dutch, Norwegian (Bokmål), German, French and Spanish.
 
-[Unreleased]: ../../compare/v0.7.0...dev
+[Unreleased]: ../../compare/v0.8.0...dev
+[0.8.0]: ../../compare/v0.7.0...v0.8.0
 [0.7.0]: ../../compare/v0.6.0...v0.7.0
 [0.6.0]: ../../compare/v0.5.0...v0.6.0
 [0.5.0]: ../../compare/v0.4.1...v0.5.0
