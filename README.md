@@ -28,7 +28,7 @@ Own an H400 or H600? Please [send a model report](https://github.com/Elpea-byte/
 <!-- ha-marketplace:exclude-start -->
 ## Install
 
-Needs Home Assistant 2025.4 or newer (developed and tested on 2026.11). Hegel Connect is in the default list of HACS, so you can search for it by name. Home Assistant 2026.11 replaced HACS with a built-in **Marketplace** (Settings > Marketplace); both use the same repositories.
+Needs Home Assistant 2026.6 or newer (developed and tested on 2026.12). Hegel Connect is in the default list of HACS, so you can search for it by name. Home Assistant 2026.11 replaced HACS with a built-in **Marketplace** (Settings > Marketplace); both use the same repositories.
 
 [![Open your Home Assistant instance and open this repository in HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Elpea-byte&repository=ha-hegel-connect&category=integration)
 

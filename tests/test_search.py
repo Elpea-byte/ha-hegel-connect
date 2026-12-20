@@ -17,10 +17,6 @@ from .conftest import FakeHegel
 
 ENTITY = "media_player.hegel_h150"
 HOST = "https://0000000000.airable.io"
-# Search in the media browser exists from a newer Home Assistant on; the minimum version just does not offer it.
-needs_search = pytest.mark.skipif(
-    not hasattr(MediaPlayerEntityFeature, "SEARCH_MEDIA"), reason="this Home Assistant has no media search"
-)
 SECTIONS = {
     "rows": [
         {"title": "Radio", "path": f"airable:{HOST}/airable/radios"},
@@ -82,14 +78,12 @@ async def _search(hass: HomeAssistant, query: str, **extra: Any) -> list[dict[st
     return response[ENTITY].as_dict()["result"]
 
 
-@needs_search
 async def test_search_is_offered(hass: HomeAssistant, fake_hegel, config_entry) -> None:
     await _setup(hass, config_entry)
     features = hass.states.get(ENTITY).attributes["supported_features"]
     assert features & MediaPlayerEntityFeature.SEARCH_MEDIA
 
 
-@needs_search
 async def test_the_search_gives_stations(hass: HomeAssistant, fake_hegel, config_entry) -> None:
     FakeHegel.search_results = {"radio": [_station("Radio 10", 1), _station("Radio 10 - 80s Hits", 2)]}
     await _setup(hass, config_entry)
@@ -106,7 +100,6 @@ async def test_the_search_gives_stations(hass: HomeAssistant, fake_hegel, config
     assert fake_hegel[-1].searches == [("radio", "radio 10")]
 
 
-@needs_search
 async def test_a_found_station_starts_like_a_favorite(hass: HomeAssistant, fake_hegel, config_entry) -> None:
     FakeHegel.search_results = {"radio": [_station("Sublime", 5)]}
     await _setup(hass, config_entry)
@@ -125,7 +118,6 @@ async def test_a_found_station_starts_like_a_favorite(hass: HomeAssistant, fake_
 
 
 @pytest.mark.parametrize("filter_classes", [["channel"], ["music"], ["podcast", "channel"]])
-@needs_search
 async def test_a_filter_for_stations_searches_radio(
     hass: HomeAssistant, fake_hegel, config_entry, filter_classes: list[str]
 ) -> None:
@@ -135,7 +127,6 @@ async def test_a_filter_for_stations_searches_radio(
 
 
 @pytest.mark.parametrize("filter_classes", [["album"], ["artist"], ["track"]])
-@needs_search
 async def test_a_filter_the_amplifier_cannot_search_finds_nothing(
     hass: HomeAssistant, fake_hegel, config_entry, filter_classes: list[str]
 ) -> None:
@@ -147,7 +138,6 @@ async def test_a_filter_the_amplifier_cannot_search_finds_nothing(
 
 
 @pytest.mark.parametrize("filter_classes", [["podcast"], ["episode"], ["podcast", "episode"]])
-@needs_search
 async def test_a_podcast_filter_searches_podcasts_only(
     hass: HomeAssistant, fake_hegel, config_entry, filter_classes: list[str]
 ) -> None:
@@ -161,7 +151,6 @@ async def test_a_podcast_filter_searches_podcasts_only(
     assert fake_hegel[-1].searches == [("podcast", "nieuws")]
 
 
-@needs_search
 async def test_radio_and_podcasts_together_put_radio_first(hass: HomeAssistant, fake_hegel, config_entry) -> None:
     FakeHegel.search_results = {"radio": [_station("NPO Radio 1", 1)], "podcast": [_podcast("NOS Nieuws", 2)]}
     await _setup(hass, config_entry)
@@ -169,7 +158,6 @@ async def test_radio_and_podcasts_together_put_radio_first(hass: HomeAssistant, 
     assert [item["media_class"] for item in result] == ["channel", "podcast"]
 
 
-@needs_search
 async def test_without_a_filter_only_radio_is_searched(hass: HomeAssistant, fake_hegel, config_entry) -> None:
     """Assist plays the first result: "play Qmusic" must stay a station, not a podcast."""
     FakeHegel.search_results = {"radio": [_station("A", 1)], "podcast": [_podcast("B", 2)]}
@@ -178,7 +166,6 @@ async def test_without_a_filter_only_radio_is_searched(hass: HomeAssistant, fake
     assert fake_hegel[-1].searches == [("radio", "x")]
 
 
-@needs_search
 async def test_a_failing_podcast_search_keeps_the_stations(hass: HomeAssistant, fake_hegel, config_entry) -> None:
     FakeHegel.search_results = {"radio": [_station("A", 1)], "podcast": HegelError("form gone")}
     await _setup(hass, config_entry)
@@ -186,7 +173,6 @@ async def test_a_failing_podcast_search_keeps_the_stations(hass: HomeAssistant, 
     assert [item["title"] for item in result] == ["A"]
 
 
-@needs_search
 async def test_both_searches_failing_is_an_error(hass: HomeAssistant, fake_hegel, config_entry) -> None:
     FakeHegel.search_results = {"radio": HegelError("a"), "podcast": HegelError("b")}
     await _setup(hass, config_entry)
@@ -194,14 +180,12 @@ async def test_both_searches_failing_is_an_error(hass: HomeAssistant, fake_hegel
         await _search(hass, "zzz", media_filter_classes=["channel", "podcast"])
 
 
-@needs_search
 async def test_nothing_found_is_an_empty_list(hass: HomeAssistant, fake_hegel, config_entry) -> None:
     FakeHegel.search_results = {"radio": []}
     await _setup(hass, config_entry)
     assert await _search(hass, "zzzz") == []
 
 
-@needs_search
 async def test_a_failing_search_tells_the_user_why(hass: HomeAssistant, fake_hegel, config_entry) -> None:
     FakeHegel.search_results = {"radio": HegelError("boom")}
     await _setup(hass, config_entry)
@@ -209,7 +193,6 @@ async def test_a_failing_search_tells_the_user_why(hass: HomeAssistant, fake_heg
         await _search(hass, "radio 10")
 
 
-@needs_search
 async def test_a_matching_favorite_comes_first_and_is_not_listed_twice(
     hass: HomeAssistant, fake_hegel, config_entry
 ) -> None:
@@ -224,14 +207,12 @@ async def test_a_matching_favorite_comes_first_and_is_not_listed_twice(
     ]
 
 
-@needs_search
 async def test_the_favorite_is_still_found_when_the_search_fails(hass: HomeAssistant, fake_hegel, config_entry) -> None:
     FakeHegel.search_results = {"radio": HegelError("boom")}
     await _setup(hass, config_entry)
     assert [item["title"] for item in await _search(hass, "QMUSIC")] == ["Qmusic"]
 
 
-@needs_search
 async def test_the_media_search_and_play_intent_starts_the_favorite(
     hass: HomeAssistant, fake_hegel, config_entry
 ) -> None:
@@ -536,7 +517,6 @@ def _raw(number: int, details: dict[str, Any]) -> None:
     FakeHegel.raw[f"airable:{HOST}/id/airable/radio/{number}"] = details
 
 
-@needs_search
 async def test_stations_with_the_same_name_get_their_slogan(hass: HomeAssistant, fake_hegel, config_entry) -> None:
     """Seen on an H150: three "Classic FM" with different slogans (one empty)."""
     FakeHegel.search_results = {
@@ -554,7 +534,6 @@ async def test_stations_with_the_same_name_get_their_slogan(hass: HomeAssistant,
     ]
 
 
-@needs_search
 async def test_the_same_slogan_uses_the_bitrate(hass: HomeAssistant, fake_hegel, config_entry) -> None:
     FakeHegel.search_results = {"radio": [_station("Radio X", 1), _station("Radio X", 2)]}
     _raw(1, _details("Rock", 128000, 48000))
@@ -563,7 +542,6 @@ async def test_the_same_slogan_uses_the_bitrate(hass: HomeAssistant, fake_hegel,
     assert [item["title"] for item in await _search(hass, "x")] == ["Radio X (320 kbps)", "Radio X (128 kbps)"]
 
 
-@needs_search
 async def test_stations_that_report_the_same_stay_as_they_are(hass: HomeAssistant, fake_hegel, config_entry) -> None:
     """Seen on an H150: Qmusic in the Netherlands and in Belgium have the same slogan and bitrates."""
     FakeHegel.search_results = {"radio": [_station("Qmusic", 1), _station("Qmusic", 2)]}
@@ -573,7 +551,6 @@ async def test_stations_that_report_the_same_stay_as_they_are(hass: HomeAssistan
     assert [item["title"] for item in await _search(hass, "be")] == ["Qmusic", "Qmusic"]
 
 
-@needs_search
 async def test_unique_names_are_not_read_or_changed(hass: HomeAssistant, fake_hegel, config_entry, monkeypatch) -> None:
     FakeHegel.search_results = {"radio": [_station("Sublime", 1), _station("Joe", 2)]}
     reads: list[str] = []
@@ -588,7 +565,6 @@ async def test_unique_names_are_not_read_or_changed(hass: HomeAssistant, fake_he
     assert reads == []
 
 
-@needs_search
 async def test_a_favorite_with_the_same_name_is_told_apart_too(hass: HomeAssistant, fake_hegel, config_entry) -> None:
     """Classic FM (one country) as a favorite, another Classic FM in the search: both get their slogan."""
     FakeHegel.search_results = {"radio": [_station("Classic FM", 2)]}
@@ -606,7 +582,6 @@ async def test_a_favorite_with_the_same_name_is_told_apart_too(hass: HomeAssista
     assert titles == ["Classic FM (The World's Greatest Music)", "Classic FM (Toute la musique classique)"]
 
 
-@needs_search
 async def test_no_answer_while_telling_apart_keeps_the_names_without_more_waits(
     hass: HomeAssistant, fake_hegel, config_entry, monkeypatch
 ) -> None:
@@ -623,7 +598,6 @@ async def test_no_answer_while_telling_apart_keeps_the_names_without_more_waits(
     assert len(reads) == 1  # nothing more after the amplifier stopped answering
 
 
-@needs_search
 async def test_the_bitrate_is_rounded(hass: HomeAssistant, fake_hegel, config_entry) -> None:
     FakeHegel.search_results = {"radio": [_station("Radio X", 1), _station("Radio X", 2)]}
     _raw(1, _details("", 127999))
@@ -632,7 +606,6 @@ async def test_the_bitrate_is_rounded(hass: HomeAssistant, fake_hegel, config_en
     assert [item["title"] for item in await _search(hass, "zzz")] == ["Radio X (128 kbps)", "Radio X (256 kbps)"]
 
 
-@needs_search
 async def test_a_station_without_a_slogan_gets_its_bitrate_also_when_one_with_a_slogan_has_it(
     hass: HomeAssistant, fake_hegel, config_entry
 ) -> None:
@@ -739,7 +712,6 @@ async def test_two_searches_at_once_each_get_their_own_answer() -> None:
 # ------------------------------------------------------------------ own country and bitrate (0.9)
 
 
-@needs_search
 @pytest.mark.parametrize("country", ["NL", None])
 async def test_the_country_of_home_assistant_is_searched(
     hass: HomeAssistant, fake_hegel, config_entry, country: str | None
@@ -751,7 +723,6 @@ async def test_the_country_of_home_assistant_is_searched(
     assert fake_hegel[-1].search_countries == [country]
 
 
-@needs_search
 async def test_the_country_tells_apart_what_is_the_same_otherwise(
     hass: HomeAssistant, fake_hegel, config_entry
 ) -> None:
@@ -763,7 +734,6 @@ async def test_the_country_tells_apart_what_is_the_same_otherwise(
     assert [item["title"] for item in await _search(hass, "zzz")] == ["Qmusic (NL)", "Qmusic"]
 
 
-@needs_search
 async def test_a_favorite_gets_its_country_from_the_search(hass: HomeAssistant, fake_hegel, config_entry) -> None:
     """The favorite is left out of the results, but the search knew its country."""
     favorite = {**_station("Qmusic", 5), "id": "fav-1", "country": "NL"}
@@ -775,7 +745,6 @@ async def test_a_favorite_gets_its_country_from_the_search(hass: HomeAssistant, 
     assert [item["title"] for item in await _search(hass, "qmusic")] == ["Qmusic (NL)", "Qmusic"]
 
 
-@needs_search
 async def test_the_best_bitrate_of_the_same_station_comes_first(hass: HomeAssistant, fake_hegel, config_entry) -> None:
     FakeHegel.search_results = {"radio": [_station("Radio X", 1), _station("Joe", 2), _station("Radio X", 3)]}
     _raw(1, _details("Rock", 128000, 48000))
@@ -786,7 +755,6 @@ async def test_the_best_bitrate_of_the_same_station_comes_first(hass: HomeAssist
     assert found[0]["media_content_id"].endswith("/radio/3")
 
 
-@needs_search
 async def test_a_higher_bitrate_abroad_does_not_pass_the_own_country(
     hass: HomeAssistant, fake_hegel, config_entry
 ) -> None:
@@ -806,7 +774,6 @@ async def test_a_higher_bitrate_abroad_does_not_pass_the_own_country(
     assert found == ["2", "1", "3"]
 
 
-@needs_search
 async def test_the_favorite_stays_first_also_with_a_lower_bitrate(
     hass: HomeAssistant, fake_hegel, config_entry
 ) -> None:
@@ -817,7 +784,6 @@ async def test_the_favorite_stays_first_also_with_a_lower_bitrate(
     assert (await _search(hass, "qmusic"))[0]["media_content_id"] == "airable:fav/qmusic"
 
 
-@needs_search
 async def test_slow_details_are_not_waited_for(hass: HomeAssistant, fake_hegel, config_entry, monkeypatch) -> None:
     """The stations that did answer are told apart; the group with the slow one keeps its names and order."""
     from custom_components.hegel_connect import media_player
@@ -840,7 +806,6 @@ async def test_slow_details_are_not_waited_for(hass: HomeAssistant, fake_hegel, 
     assert titles == ["Radio X", "Radio X", "Radio Y (Slogan 3)", "Radio Y (Slogan 4)"]
 
 
-@needs_search
 async def test_at_most_four_details_at_once_and_no_station_twice(
     hass: HomeAssistant, fake_hegel, config_entry, monkeypatch
 ) -> None:

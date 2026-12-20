@@ -117,9 +117,6 @@ def _is_podcast_folder(folder: dict[str, Any], rows: list[Any]) -> bool:
     return _service(folder) == _PODCAST_SERVICE or any(_service(row) == _PODCAST_SERVICE for row in rows)
 
 
-# Search in the media browser exists from a newer Home Assistant on; older ones simply do not offer it.
-_SEARCH = getattr(MediaPlayerEntityFeature, "SEARCH_MEDIA", MediaPlayerEntityFeature(0))
-
 _PLAYER_STATES = {
     "playing": MediaPlayerState.PLAYING,
     "paused": MediaPlayerState.PAUSED,
@@ -178,7 +175,7 @@ class HegelMediaPlayer(HegelEntity, MediaPlayerEntity):
     @property
     def supported_features(self) -> MediaPlayerEntityFeature:
         """Next/previous only when the current service allows it (not Spotify, not radio)."""
-        features = self._BASE_FEATURES | _SEARCH
+        features = self._BASE_FEATURES | MediaPlayerEntityFeature.SEARCH_MEDIA
         data = self.coordinator.data
         if self._playing_network():
             if data.player.control_allowed("next_"):

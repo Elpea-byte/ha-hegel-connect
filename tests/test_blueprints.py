@@ -553,6 +553,7 @@ async def _blueprint(hass: HomeAssistant, name: str, **inputs) -> dict[str, list
 
 
 async def _later(hass: HomeAssistant, freezer, **delta: float) -> None:
+    await hass.async_block_till_done()  # a state set just before starts its wait now, before the clock moves
     freezer.tick(timedelta(**delta))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()

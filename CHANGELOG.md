@@ -6,6 +6,14 @@ All notable changes are listed here. Versions follow [semantic versioning](https
 
 Changes on the `dev` branch that are not in a release yet.
 
+### Breaking changes: who is affected and what to do
+
+- **Who:** only setups on a Home Assistant older than 2026.6. Hegel Connect now needs Home Assistant 2026.6 or newer (it was 2025.4).
+- **When it shows:** HACS and the Marketplace do not offer this version to an older Home Assistant; such setups stay on 0.8.0, which keeps working. The blueprints also say 2026.6, so an older Home Assistant refuses to import them.
+- **What can break:** nothing on a Home Assistant that is new enough. Hegel Connect is tested in the CI against 2026.6.0 and the latest version; versions in between were not tried one by one.
+- **What to do:** update Home Assistant (its updates also bring security fixes), then update Hegel Connect.
+- **Why:** testing and keeping workarounds for versions of more than a year old costs time that goes to the amplifier instead. Search in the media browser no longer needs a check for Home Assistant versions without it.
+
 ### Added
 - Four blueprints, each with a one-click import on the [blueprints page](docs/blueprints.md): *Switch the smart plug off after standby* (only after a long standby, an hour by default and at least 30 minutes, so a firmware update that starts at standby can finish, and only within the hours you choose), *Turntable or CD player on power* (a plug that measures power switches the amplifier on to the player's input, and to standby when the player stops, only while it is still on that input), *Rotary knob or buttons* (volume in steps, play/pause, next track, a long press for standby or an input; for the event entity or action sensor of a Zigbee knob or remote) and *Listening log* (each track written to the logbook when it ends, with the seconds really listened, why it ended and whether it was skipped). They ran in a test Home Assistant only, not yet with an amplifier.
 - *Standby when idle or nobody is home* can start one of your radio favorites when the first person comes home within the hours you choose, if the amplifier is in standby. Off unless you pick a favorite; existing automations keep working as before. Not yet tried with an amplifier.

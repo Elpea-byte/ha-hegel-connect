@@ -11,7 +11,7 @@ blueprint:
     someone at home) to the automation if that is not what you want.
   domain: automation
   homeassistant:
-    min_version: 2025.4.0
+    min_version: 2026.6.0
   source_url: https://github.com/Elpea-byte/ha-hegel-connect/blob/main/blueprints/automation/hegel_connect/switch_on_from_the_mains.yaml
   input:
     plug:

@@ -8,7 +8,7 @@ blueprint:
     goes above the amplifier's "Maximum volume".
   domain: automation
   homeassistant:
-    min_version: 2025.4.0
+    min_version: 2026.6.0
   source_url: https://github.com/Elpea-byte/ha-hegel-connect/blob/main/blueprints/automation/hegel_connect/radio_at_time.yaml
   input:
     amplifier:
