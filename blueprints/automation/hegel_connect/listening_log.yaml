@@ -118,7 +118,8 @@ actions:
               id: player
           # How long the amplifier may stay out of "playing" before the track counts as ended.
           timeout: >-
-            {{ {'paused': (pause_timeout | int(10)) * 60, 'idle': 5, 'unavailable': 60}.get(waiting, 21600 if waiting == '' else 60) }}
+            {{ {'paused': (pause_timeout | int(10)) * 60, 'idle': 5, 'unavailable': 60}
+            .get(waiting, 21600 if waiting == '' else 60) }}
         - variables:
             t: "{{ as_timestamp(now()) }}"
             via: "{{ wait.trigger.id if wait.trigger else 'timeout' }}"

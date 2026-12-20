@@ -6,6 +6,21 @@ All notable changes are listed here. Versions follow [semantic versioning](https
 
 Changes on the `dev` branch that are not in a release yet.
 
+### Added
+- Four blueprints, each with a one-click import on the [blueprints page](docs/blueprints.md): *Switch the smart plug off after standby* (only after a long standby, an hour by default and at least 30 minutes, so a firmware update that starts at standby can finish, and only within the hours you choose), *Turntable or CD player on power* (a plug that measures power switches the amplifier on to the player's input, and to standby when the player stops, only while it is still on that input), *Rotary knob or buttons* (volume in steps, play/pause, next track, a long press for standby or an input; for the event entity or action sensor of a Zigbee knob or remote) and *Listening log* (each track written to the logbook when it ends, with the seconds really listened, why it ended and whether it was skipped). They ran in a test Home Assistant only, not yet with an amplifier.
+- *Standby when idle or nobody is home* can start one of your radio favorites when the first person comes home within the hours you choose, if the amplifier is in standby. Off unless you pick a favorite; existing automations keep working as before. Not yet tried with an amplifier.
+- The now-playing event has `content_type`: `music`, `radio` or `podcast`, so a listening log no longer has to guess podcasts from the service name. A podcast never counts as radio, also not when its stream says it is a station (`is_radio` is then `false`).
+- Radio favorites beyond the first 50 are read too (up to 200); before, more were cut off. Not tried on an amplifier with that many favorites.
+
+### Changed
+- `media_player.search_media` gives, after the matching radio favorites, the stations of the country set in Home Assistant that have the search in their name (whole words, in that order: *NPO Radio 2* for "Radio 2", not *Radio 202*), then the rest in the amplifier's own order. Stations with the same name that are the same station (both from that country, or with the same slogan) come in order of bitrate, and a station of that country gets the country in brackets when the slogan and the bitrate are the same (*Qmusic (NL)*). Without a country in Home Assistant the order stays as before. **Who notices:** Assist's "play <station>" plays the first result, which can now be the station of your own country instead of one elsewhere. Tried with the integration's code on an H150 (not yet through Home Assistant or Assist): "Radio 2" now starts with NPO Radio 2 instead of Radio 21 Hannover, "Joe" with JOE Nederland instead of JOE België; *Classic FM* stays the UK station, also though one in Bulgaria has a higher bitrate. The search within the country runs next to the normal search: on an H150 a search took 0.2 to 0.9 seconds, as before.
+- A search no longer leaves a search form behind in the amplifier: the result list is read directly (the amplifier kept every form until it lost power), and searches no longer wait for each other. On an H150 both ways gave the same results for 20 searches (radio and podcasts). The form is still used when an amplifier does not give the list directly.
+- *Lower the maximum volume at night* finds the amplifier's *Maximum volume* by itself: pick the amplifier, and the *Start volume* numbers can no longer be picked by mistake. Automations that picked the number keep working. Ran in a test Home Assistant only.
+
+### Fixed
+- Radio texts with broken accents (`CafÃ©` for `Café`, UTF-8 that a stream sent as Latin-1 or Windows-1252) are repaired in the title, artist, album and station name of the media player and the now-playing event. Only radio, and only when the text turns back into valid UTF-8. Reported by a listening-log app on an H150; not in our own recording.
+- Odd values from the amplifier no longer count as numbers (for example a sample rate sent as text, or `true` as a volume), and starting a station on an amplifier that does not answer waits for one timeout instead of two. Found in a review of the client; not seen on an H150.
+
 ## [0.8.0] - 2026-12-18
 
 ### Breaking changes: who is affected and what to do
