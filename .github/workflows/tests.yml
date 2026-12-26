@@ -43,7 +43,7 @@ jobs:
           python-version: "3.14"
           cache: pip
       # 0.13.336 is the pytest plugin built for Home Assistant 2026.6.0
-      - run: pip install pytest-homeassistant-custom-component==0.13.336
+      - run: pip install pytest-homeassistant-custom-component==0.13.336 "habluetooth<10"  # see requirements_test.txt
       - run: python -c "import homeassistant.const as c; print(c.__version__)"
       - run: pytest -q
 
