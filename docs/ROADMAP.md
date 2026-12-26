@@ -123,9 +123,9 @@ There is no fixed schedule. The plan follows what is actually done:
 
 1.0 does not wait for other people. It was tested on an H150 and confirmed by a user on an H200. The other models are listed in the supported-models table as soon as someone confirms them, and until then they stay "expected to work".
 
-**What "supported" means at 1.0:** for the H150 and the H200, what the README and REFERENCE.md say is tested or confirmed. For the H400 and H600 it means *expected to behave like the H150* (Hegel groups them for home automation), nothing more: a bug found there is fixed from a report with the diagnostics file, but nothing is guaranteed. The table says *tested*, *confirmed* or *expected* per model, and that is not changed without a report.
+**What "supported" means at 1.0:** for the H150, H200 and H400, what the README and REFERENCE.md say is tested or confirmed. For the H600 it means *expected to behave like the H150* (Hegel groups them for home automation), nothing more: a bug found there is fixed from a report with the diagnostics file, but nothing is guaranteed. The table says *tested*, *confirmed* or *expected* per model, and that is not changed without a report.
 
-**Getting reports for the H400 and H600:** a post on the Home Assistant forum asking for them, the [model report](https://github.com/Elpea-byte/ha-hegel-connect/issues/new?template=model_report.yml) link at the top of the README (it is there), and a link to it in the text after a successful setup (built for 0.7: other models than the H150 get it there).
+**Getting reports for the H600 (and more on the H200 and H400):** a post on the Home Assistant forum asking for them, the [model report](https://github.com/Elpea-byte/ha-hegel-connect/issues/new?template=model_report.yml) link at the top of the README (it is there), and a link to it in the text after a successful setup (built for 0.7: other models than the H150 get it there).
 
 **Considered and not planned for now:** a `fade_volume` action (a fade over a number of seconds): the *sleep timer* blueprint already turns the volume down in steps, and Hegel lists volume ramping in the H150's own firmware. Also hiding volume or play and pause from the media player's features when the volume is fixed or another input is on. Today the call is refused with a message that says why (and `can_pause`, `fixed_volume` explain it), which is more useful than a missing button; features that come and go with the state also make cards flicker. Reconsidered if a reviewer asks for it.
 
@@ -182,5 +182,5 @@ These were researched before core closed, and are kept as background.
 
 ## Help wanted
 
-- **Model reports** for the H400 and H600 (the H200 was confirmed in [#17](../../../issues/17)), also when everything works: [send one](../../../issues/new?template=model_report.yml). Confirmed models are added to the supported-models table.
+- **Model reports** for the H600 (the H200 was confirmed in [#17](../../../issues/17), the H400 [on the forum](https://community.home-assistant.io/t/hegel-connect-local-control-for-hegel-streaming-amplifiers-h150-h200-h400-h600/1027950)), also when everything works: [send one](../../../issues/new?template=model_report.yml). Confirmed models are added to the supported-models table.
 - Translations and bug reports: see [CONTRIBUTING.md](../CONTRIBUTING.md).

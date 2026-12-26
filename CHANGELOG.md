@@ -29,6 +29,9 @@ Changes on the `dev` branch that are not in a release yet.
 - Radio texts with broken accents (`CafÃ©` for `Café`, UTF-8 that a stream sent as Latin-1 or Windows-1252) are repaired in the title, artist, album and station name of the media player and the now-playing event. Only radio, and only when the text turns back into valid UTF-8. Reported by a listening-log app on an H150; not in our own recording.
 - Odd values from the amplifier no longer count as numbers (for example a sample rate sent as text, or `true` as a volume), and starting a station on an amplifier that does not answer waits for one timeout instead of two. Found in a review of the client; not seen on an H150.
 
+### Documentation
+- H400 confirmed working by a user on the [Home Assistant forum](https://community.home-assistant.io/t/hegel-connect-local-control-for-hegel-streaming-amplifiers-h150-h200-h400-h600/1027950): switching on, volume and browsing internet radio.
+
 ## [0.8.0] - 2026-12-18
 
 ### Breaking changes: who is affected and what to do

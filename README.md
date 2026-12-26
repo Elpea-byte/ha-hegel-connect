@@ -21,9 +21,10 @@ Quick check: on a streaming model `http://<amplifier-address>/webclient/` opens 
 | :---- | :---- |
 | H150 | ✅ Tested by the maintainer |
 | H200 | ✅ Works, reported by a user ([#17](https://github.com/Elpea-byte/ha-hegel-connect/issues/17)): status, artwork, track info and pause/play, also with Qobuz Connect |
-| H400, H600 | 🟡 Expected to work, not tested yet. Hegel groups the H150, H400 and H600 together for home automation ([Hegel support](https://support.hegel.com/product-articles/custom-install-sue)) |
+| H400 | ✅ Works, reported by a user on the [Home Assistant forum](https://community.home-assistant.io/t/hegel-connect-local-control-for-hegel-streaming-amplifiers-h150-h200-h400-h600/1027950): switching on, volume and browsing internet radio |
+| H600 | 🟡 Expected to work, not tested yet. Hegel groups the H150, H400 and H600 together for home automation ([Hegel support](https://support.hegel.com/product-articles/custom-install-sue)) |
 
-Own an H400 or H600? Please [send a model report](https://github.com/Elpea-byte/ha-hegel-connect/issues/new?template=model_report.yml), even if everything works. It takes five minutes and helps everyone. A report on more services of an H200 is welcome too: only status, artwork, track info and pause/play were confirmed there.
+Own an H600? Please [send a model report](https://github.com/Elpea-byte/ha-hegel-connect/issues/new?template=model_report.yml), even if everything works. It takes five minutes and helps everyone. A report on more of an H200 or H400 is welcome too: only part of what they do was confirmed there (see the table).
 
 <!-- ha-marketplace:exclude-start -->
 ## Install
